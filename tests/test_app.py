@@ -14,12 +14,13 @@ from padel.audio import hits
 from padel.court import EXACT
 from padel.tracks import follow
 from padel.video import content_box, inspect, read_frames
-from simulate import Camera, Match, write
+from padel.worker import Job
+from simulate import Camera, Match, Realistic, unhurried, write
 from test_tracks import detections
 
 SMALL = Camera(width=640, height=288, bars=(32, 0))
 CLIP = Match(duration=12, rallies=[(2, 6), (8, 11)], side_change=99)
-MATCH = Match()
+MATCH = unhurried()
 
 
 @pytest.fixture(scope="module")
@@ -52,7 +53,7 @@ def analysed(client, clip):
     video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
     follow(detections(MATCH)).save(store.folder(video_id) / "tracks.npz")
     with store.db() as c:
-        c.execute("UPDATE videos SET info = json_set(info, '$.duration', 100.0) WHERE id = ?", [video_id])
+        c.execute("UPDATE videos SET info = json_set(info, '$.duration', 108.0) WHERE id = ?", [video_id])
         pts.segment(c, video_id, 0)
         c.execute("DELETE FROM undo")
     return video_id
@@ -181,7 +182,7 @@ def test_match_start_sets_the_warm_up_aside(client, clip):
     back = client.get(f"{url}/points").json()["points"]
     assert len(back) == len(before) and back[0]["status"] == "valide"
     assert [p["player"] for p in back if p["id"] == after[0]["id"]] == [2]
-    assert client.post(f"{url}/debut", json={"t": 99}).status_code == 400
+    assert client.post(f"{url}/debut", json={"t": 105}).status_code == 400
 
 
 def test_analysis_begins_with_the_match(client, clip):
@@ -198,10 +199,72 @@ def test_analysis_begins_with_the_match(client, clip):
             c.execute("DELETE FROM jobs WHERE kind = 'analyse'")
 
 
+def test_a_trial_goes_on_until_the_point_is_over(client, clip, monkeypatch):
+    """L'essai commence et finit en plein échange : il doit rendre ces deux points en entier."""
+    match = Realistic(seed=5, duration=300)
+    frames = detections(match)
+    asked = []
+
+    class Fake:
+        device, note, spent = "cpu", "", {}
+
+        def __init__(self, *_):
+            pass
+
+        def run(self, _, start, end):
+            asked.append((start, end))
+            for t, people in frames:
+                if start <= t < end:
+                    yield t, [{k: np.asarray(v, float).tolist() for k, v in p.items()} for p in people]
+
+    monkeypatch.setattr("padel.detect.Detector", Fake)
+    video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
+    wait(client, video_id)
+    long = [r for r in match.rallies if r[1] - r[0] > 8]
+    first, last = long[1], long[4]
+    start, end = first[0] + 4, last[0] + 4
+    court = {"matrix": np.eye(3).tolist(), "k": 0, "center": [0, 0], "radius": 1}
+    with store.db() as c:
+        c.execute("UPDATE videos SET info = json_set(info, '$.duration', 300.0), calibration = ? WHERE id = ?",
+                  [json.dumps({"points": {}, "court": court}), video_id])  # fmt: skip
+        job = store.add_job(c, video_id, "analyse", {"model": "nano", "start": start, "end": end, "entier": False})
+        c.execute("UPDATE jobs SET status = 'en cours' WHERE id = ?", [job])
+    np.save(store.folder(video_id) / "hits.npy", match.hits)
+    Job(job).run()
+    result = client.get(f"/api/videos/{video_id}").json()["jobs"][0]["result"]
+    points = client.get(f"/api/videos/{video_id}/points").json()["points"]
+    assert len(asked) > 1 and result["debut"] < start and result["fin"] > end
+    assert points[0]["start"] <= first[0] + 0.2 and points[0]["end"] >= first[1] - 0.2
+    assert points[-1]["start"] <= last[0] + 0.2 and points[-1]["end"] >= last[1] - 0.2
+
+
+def test_margins_can_be_chosen(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    before = client.get(f"{url}/points").json()
+    assert before["margins"] == {"before": 1.5, "after": 3.0, "sound": False}
+    after = client.post(f"{url}/decoupe", json={"sensitivity": 0, "after": 5}).json()
+    assert after["margins"]["after"] == 5 and after["points"][-1]["end"] > before["points"][-1]["end"]
+
+
+def test_data_of_an_older_copy_is_found(tmp_path, monkeypatch):
+    monkeypatch.delenv("PADEL_DATA", raising=False)
+    monkeypatch.setattr(store, "DATA", tmp_path / "bibliotheque")
+    new, old = tmp_path / "padel-track-main 2", tmp_path / "padel-track-main/data"
+    new.mkdir()
+    assert store.older_data(new) is None
+    (old / "3").mkdir(parents=True)
+    (old / "3/lecture.mp4").write_text("film")
+    (old / "padel.db").write_text("base")
+    assert store.older_data(new) == old
+    store.adopt(old)
+    assert (store.DATA / "padel.db").read_text() == "base" and (store.DATA / "3/lecture.mp4").read_text() == "film"
+    assert store.older_data(new) is None
+
+
 def test_older_database_and_calibration_still_work(tmp_path, monkeypatch, clip):
     monkeypatch.setattr(store, "DATA", tmp_path)
-    old = store.SCHEMA.replace(next(x for x in store.SCHEMA.splitlines() if "match_start" in x) + "\n", "")
-    assert "match_start" not in old
+    old = "\n".join(x for x in store.SCHEMA.splitlines() if "match_start" not in x and "margin_" not in x)
     points = {n: list(SMALL.project([(x, y, 0)])[0]) for n, (x, y) in EXACT.items()}
     saved = json.dumps({"points": {**points, "coin_pg": [40, 280]}})  # repère qui n'existe plus
     with store.db() as c:

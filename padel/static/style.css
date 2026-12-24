@@ -16,6 +16,7 @@ h3 { font-size: 15px; }
 header { display: flex; align-items: center; gap: 20px; padding: 0 20px; height: 52px; border-bottom: 1px solid var(--line); }
 header .brand { font-weight: 650; background: none; border: 0; padding: 0; }
 header .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 26ch; color: var(--muted); }
+header .all { padding: 4px 10px; font-size: 14px; white-space: nowrap; }
 nav { display: flex; gap: 4px; height: 100%; }
 nav button { background: none; border: 0; border-radius: 0; padding: 0 14px; color: var(--muted); border-bottom: 2px solid transparent; }
 nav button[aria-current] { color: var(--text); border-bottom-color: var(--ball); }

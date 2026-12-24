@@ -19,8 +19,8 @@ Sans le double-clic : `uv run --no-dev python -m padel`.
 ## Utiliser
 
 1. **Terrain** : clique les repères du terrain (6 au minimum). Les lignes calculées se dessinent sur l'image. Passe ceux que tu ne vois pas, sans les deviner.
-2. **Analyse** : essaie d'abord sur 1 minute pour voir la qualité et la vitesse, puis lance le match entier. L'analyse reprend où elle en était après une pause ou un arrêt. « Le match commence ici », sous le lecteur, fait ignorer l'échauffement.
-3. **Points** : chaque point tourne en boucle, valide-le au clavier. Un curseur règle la découpe automatique.
+2. **Analyse** : essaie d'abord sur quelques minutes (durée au choix) pour voir la qualité et la vitesse, puis lance le match entier. L'analyse reprend où elle en était après une pause ou un arrêt. « Le match commence ici », sous le lecteur, fait ignorer l'échauffement.
+3. **Points** : chaque point tourne en boucle, valide-le au clavier. Un curseur règle la découpe automatique, et deux marges fixent ce qui est gardé avant l'engagement et après le point.
 4. **Stats et clips** : match sans les pauses (sans rien valider si tu veux), clips et montage par joueur, points en CSV.
 
 | Touche | Action |
@@ -36,14 +36,14 @@ Sans le double-clic : `uv run --no-dev python -m padel`.
 | `J` `K` | inverser les 2 joueurs proches, les 2 opposés |
 | `Espace` `←` `→` `↑` `↓` | lecture, 1 s avant ou après, point précédent ou suivant |
 
-Tout ce que le logiciel produit est dans `data/`, hors de git. Supprimer ce dossier remet tout à zéro.
+Tes matchs et tout ce que le logiciel produit sont dans `~/Library/Application Support/Padel Track`, en dehors du dossier du logiciel : tu les retrouves après une mise à jour ou une réinstallation. Supprimer ce dossier remet tout à zéro.
 
 ## Comment ça marche
 
 - `video.py` : lecture par timestamps réels, bandes noires, encodage avec ffmpeg (VideoToolbox sur Mac)
 - `court.py` : homographie et distorsion à partir des repères
 - `detect.py` : RF-DETR (Apache 2.0), 6 images par seconde, en deux vues : tout le terrain, et un zoom sur le fond
-- `tracks.py` : suivi des 4 joueurs, découpe en points, identité et changements de côté
+- `tracks.py` : suivi des 4 joueurs, découpe en points (courses des joueurs et frappes), identité et changements de côté
 - `audio.py` : frappes dans le son, s'il y en a
 - `worker.py`, `app.py`, `points.py`, `store.py` : tâches de fond, serveur local, corrections, base SQLite
 

@@ -22,6 +22,16 @@ const route = () => {
 };
 export const go = (id, tab) => { location.hash = id ? `${id}/${tab}` : ''; };
 
+/** À l'ouverture, revient au dernier match : la vidéo n'est à choisir qu'une fois. */
+async function begin() {
+  if (!route()) {
+    const videos = await api('videos').catch(() => []);
+    const last = videos.find((v) => v.id === +localStorage.getItem('match')) ?? videos[0];
+    if (last) history.replaceState(null, '', `#${last.id}/suite`);
+  }
+  render();
+}
+
 async function render() {
   clearTimeout(poll);
   current?.view?.destroy?.();
@@ -31,6 +41,7 @@ async function render() {
   let video;
   try { video = await api(`videos/${target.id}`); } catch (error) { toast(error.message, true); return go(); }
   const tab = TABS[target.tab]?.open(video) ? target.tab : video.analysed && video.ready ? 'points' : video.calibration ? 'analyse' : 'terrain';
+  localStorage.setItem('match', video.id);
   header(video, tab);
   tasks([video]);
   current = { video, tab, view: null };
@@ -43,6 +54,7 @@ async function render() {
 function header(video, tab) {
   const brand = h('button', { class: 'brand', onclick: () => go() }, 'Padel Track');
   fill($('#top'), brand, ...(video ? [
+    h('button', { class: 'all', onclick: () => go() }, 'Tous les matchs'),
     h('span', { class: 'name', title: video.path }, video.name),
     h('nav', { 'aria-label': 'Étapes' }, Object.entries(TABS).map(([key, t]) =>
       h('button', { 'aria-current': key === tab && 'page', disabled: !t.open(video), onclick: () => go(video.id, key) }, t.name))),
@@ -108,13 +120,14 @@ async function library(quiet = false) {
     go(video.id, 'terrain');
   });
   const field = h('input', { type: 'text', class: 'grow', placeholder: '/Users/…/Downloads/video.mp4', 'aria-label': 'Chemin du fichier' });
-  fill($('#view'), h('div', { class: 'library stack' },
-    h('div', { class: 'panel stack' },
-      h('h2', {}, 'Ajouter un match'),
+  const adding = h('div', { class: 'panel stack' },
+      h('h2', {}, videos.length ? 'Ajouter un autre match' : 'Ajouter un match'),
       h('p', { class: 'muted' }, 'L’original reste où il est, sans être modifié. Rien n’est envoyé sur internet.'),
-      h('div', { class: 'row' }, h('button', { class: 'main', onclick: attempt(async () => add((await api('pick', {})).path)) }, 'Choisir une vidéo…')),
+      h('div', { class: 'row' }, h('button', { class: videos.length ? '' : 'main', onclick: attempt(async () => add((await api('pick', {})).path)) }, 'Choisir une vidéo…')),
       h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); add(field.value); } },
-        h('span', { class: 'muted small' }, 'ou colle son chemin'), field, h('button', {}, 'Ajouter'))),
+        h('span', { class: 'muted small' }, 'ou colle son chemin'), field, h('button', {}, 'Ajouter')));
+  fill($('#view'), h('div', { class: 'library stack' },
+    videos.length > 0 && h('h2', {}, 'Tes matchs'),
     videos.map((v) => h('div', { class: 'panel video' },
       h('img', { src: `/api/videos/${v.id}/image.jpg?t=${Math.min(60, v.info.duration / 3)}`, alt: '', loading: 'lazy' }),
       h('div', { class: 'grow stack', style: { gap: '4px' } },
@@ -126,9 +139,10 @@ async function library(quiet = false) {
         if (!confirm(`Oublier « ${v.name} » et tous ses résultats ? Le fichier vidéo d'origine n'est pas supprimé.`)) return;
         await api(`videos/${v.id}`, undefined, 'DELETE');
         await library();
-      }) }, 'Oublier')))));
+      }) }, 'Oublier'))),
+    adding));
   if (!quiet) schedule();
 }
 
 addEventListener('hashchange', render);
-render();
+begin();

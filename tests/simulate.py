@@ -86,6 +86,84 @@ class Match:
         return 1 if t < self.side_change else 2
 
 
+def unhurried(seed: int = 1) -> Match:
+    """Même match, mais avec une vraie pause autour du changement de côté."""
+    return Match(duration=108, rallies=[(6, 15), (24, 31), (41, 54), (75, 83), (91, 99)], side_change=62, seed=seed)
+
+
+class Realistic(Match):
+    """Match avec de vraies mises en jeu, pour mesurer si les points sont gardés en entier.
+
+    Entre deux points on marche, puis tout le monde attend presque immobile. Le serveur sert du fond et monte
+    souvent au filet. Les lobs ralentissent le jeu au milieu d'un échange. À la fin, la balle sort ou meurt
+    pendant que les joueurs regardent. `rallies` va de l'engagement à la balle morte.
+    """
+
+    def __init__(self, duration: float = 600, seed: int = 1, neighbours: float = 0):
+        self.duration, self.seed, self.fps, self.side_change = duration, seed, 25, np.inf
+        rng = np.random.default_rng(seed)
+        self.t = np.arange(0, duration, 1 / self.fps)
+        goals = {n: [] for n in range(1, 5)}  # (instant, but, vitesse)
+        home = {1: (2.6, 3.0), 2: (7.4, 3.0), 3: (7.4, 17.0), 4: (2.6, 17.0)}
+        depth = {1: 1, 2: 1, 3: -1, 4: -1}
+        self.rallies, hits, t = [], [], 3.0
+        while True:
+            # Marche, ramassage de balle, retour en place.
+            walk = rng.uniform(4, 12)
+            for n in goals:
+                for at in np.arange(t, t + walk * 0.7, 2.5):
+                    goals[n].append((at, np.array(home[n]) + rng.uniform(-2.2, 2.2, 2), rng.uniform(0.6, 1.4)))
+            server = int(rng.integers(1, 5))
+            mate = {1: 2, 2: 1, 3: 4, 4: 3}[server]
+            for n in goals:
+                y = 2.6 if n == server or n not in (server, mate) else 7.2
+                spot = np.array([home[n][0] + rng.uniform(-0.6, 0.6), y if depth[n] > 0 else 20 - y])
+                goals[n].append((t + walk * 0.7, spot, rng.uniform(1.0, 1.6)))
+            serve = t + walk + rng.choice([0.6, 2, 4])
+            # Échange.
+            count = int(rng.choice([1, 2, 4, 7, 11, 16], p=[0.08, 0.12, 0.2, 0.25, 0.2, 0.15]))
+            hit, last = serve, serve
+            if rng.random() < 0.7:
+                goals[server].append((serve + 0.3, np.array([home[server][0], 10 - depth[server] * 3.0]), rng.uniform(2.2, 3.5)))
+            for k in range(count):
+                hits.append(hit)
+                last = hit
+                lob = rng.random() < 0.2
+                gap = rng.uniform(2.2, 3.2) if lob else rng.uniform(0.9, 1.5)
+                side = (server in (1, 2)) == (k % 2 == 1)  # équipe qui jouera la balle suivante : proche ?
+                hitter = int(rng.choice([1, 2] if side else [3, 4]))
+                for n in goals:
+                    here = goals[n][-1][1]
+                    reach = rng.uniform(1.0, 3.2) if n == hitter else rng.uniform(0, 1.2)
+                    angle = rng.uniform(0, 2 * np.pi)
+                    spot = here + reach * np.array([np.cos(angle), np.sin(angle)])
+                    low, high = (0.8, 8.8) if depth[n] > 0 else (11.2, 19.2)
+                    spot = np.array([np.clip(spot[0], 0.7, 9.3), np.clip(spot[1], low, high)])
+                    pace = rng.uniform(1.0, 1.8) if lob else rng.uniform(2.0, 4.0)
+                    if k < count - 1 or (n == hitter and rng.random() < 0.5):
+                        goals[n].append((hit + rng.uniform(0.2, 0.5), spot, pace))
+                hit += gap
+            dead = last + rng.uniform(1.0, 2.4)
+            if dead + 8 > duration:
+                break
+            self.rallies.append((serve - 0.4, dead))
+            t = dead + rng.uniform(0.5, 2)
+        hits = [h for h in hits if h < (self.rallies[-1][1] if self.rallies else 0)]
+        others = rng.uniform(0, duration, rng.poisson(neighbours * duration))  # frappes des terrains voisins
+        self.hits = np.sort(np.r_[hits, others])
+        self.pos = {}
+        for n, spots in goals.items():
+            spots.sort(key=lambda g: g[0])
+            p, path, k, goal, speed = np.array(home[n], float), [], 0, np.array(home[n], float), 1.0
+            for now in self.t:
+                while k < len(spots) and spots[k][0] <= now:
+                    goal, speed, k = spots[k][1], spots[k][2], k + 1
+                gap = goal - p
+                p = p + gap * min(1, speed / self.fps / max(np.hypot(*gap), 1e-9))
+                path.append(p + 0.05 * np.sin([now * 1.7 + n, now * 1.3 + 2 * n]))
+            self.pos[n] = np.array(path)
+
+
 def _person(draw, cam, x, y, shirt, phase, moving):
     scale = np.diff(cam.project([(x - 0.5, y, 0.9), (x + 0.5, y, 0.9)])[:, 0])[0]
     if not np.isfinite(scale):

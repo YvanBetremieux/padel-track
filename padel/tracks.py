@@ -10,6 +10,10 @@ from padel.court import NET, WIDTH
 
 SLOTS = 4  # 0 et 1 : côté proche ; 2 et 3 : côté opposé
 RATE = 5  # pas de la grille régulière utilisée pour l'activité, en Hz
+WALK = 1.6  # m/s : au-delà, on court
+SILENCE = 6  # secondes sans aucune frappe : ce n'est plus un échange
+LOB = 3.3  # secondes entre deux frappes, au plus : au-delà, la suivante n'est plus de cet échange
+LULL = 4.5  # secondes de calme possibles au milieu d'un échange ; entre deux points, il y en a davantage
 
 
 @dataclass
@@ -108,46 +112,123 @@ def _otsu(x: np.ndarray) -> float:
     return float((s[best] + s[best + 1]) / 2)
 
 
-def activity(tracks: Tracks, hits: np.ndarray | None, begin: float = 0) -> tuple[np.ndarray, np.ndarray]:
-    """Indice d'activité à partir de `begin` : mouvement des joueurs, et densité de frappes s'il y a du son."""
+@dataclass
+class Activity:
+    """Ce qui distingue le jeu des pauses, sur une grille régulière à partir du début du match."""
+
+    grid: np.ndarray  # secondes
+    score: np.ndarray  # courses des joueurs, plus densité des frappes s'il y a du son
+    pace: np.ndarray  # vitesse moyenne des joueurs, en m/s
+    hits: np.ndarray | None  # instants des frappes, si le son est exploitable
+
+    @property
+    def sound(self) -> bool:
+        return self.hits is not None
+
+
+def activity(tracks: Tracks, hits: np.ndarray | None, begin: float = 0) -> Activity:
     grid, pos = smooth(tracks)
     # L'échauffement est retiré avant tout calcul : ses échanges continus fausseraient le seuil du match.
     grid, pos = grid[grid >= begin], pos[grid >= begin]
     if len(grid) < 3 * RATE:
-        return grid, np.zeros(len(grid))
+        return Activity(grid, np.zeros(len(grid)), np.zeros(len(grid)), None)
     v = speeds(pos)
     known = np.isfinite(v)
-    mean = np.where(known, v, 0).sum(1) / np.maximum(known.sum(1), 1)
-    score = _scaled(uniform_filter1d(mean, int(2.4 * RATE)))
-    if hits is not None and len(hits) > 10:
-        count = np.histogram(hits, np.r_[grid, grid[-1] + 1 / RATE])[0].astype(float)
-        density = uniform_filter1d(count, int(3 * RATE))
-        if np.ptp(density) > 0:
-            score = score + 0.7 * _scaled(density)
-    return grid, score
+    seen = np.maximum(known.sum(1), 1)
+    # Entre deux points on marche autant qu'en jeu : seules les accélérations au-delà de la marche comptent.
+    runs = np.where(known, np.clip(v - WALK, 0, 1.5), 0).sum(1) / seen
+    score = _scaled(uniform_filter1d(runs, int(2.4 * RATE)))
+    count = np.histogram(hits, np.r_[grid, grid[-1] + 1 / RATE])[0].astype(float) if hits is not None else np.zeros(1)
+    sound = count.sum() > max(10, 0.03 * (grid[-1] - grid[0]))
+    if sound:
+        score = score + _scaled(uniform_filter1d(count, int(3 * RATE)))
+    pace = uniform_filter1d(np.where(known, np.minimum(v, 3), 0).sum(1) / seen, 3)
+    return Activity(grid, score, pace, np.sort(hits) if sound else None)
 
 
-def split_rallies(grid: np.ndarray, score: np.ndarray, sensitivity: float = 0) -> list[tuple[float, float]]:
-    """Découpe en échanges. `sensitivity` de -1 (peu de points, sûrs) à 1 (beaucoup, quitte à en jeter)."""
-    if len(score) < 3 * RATE or np.ptp(score) < 1e-6:
+def cores(a: Activity, sensitivity: float = 0) -> list[tuple[int, int]]:
+    """Cœur de chaque échange, en indices de la grille. Un creux court (lob, balle calme) ne coupe pas l'échange."""
+    if len(a.score) < 3 * RATE or np.ptp(a.score) < 1e-6:
         return []
-    threshold = _otsu(score) - 0.35 * sensitivity
-    active = score > threshold - 0.08
+    low = np.percentile(a.score, 10)
+    threshold = low + 0.42 * (_otsu(a.score) - low) - 0.35 * sensitivity
+    active = a.score > threshold - 0.08
+    if a.sound:
+        # Personne n'échange aussi longtemps sans frapper : on marche, on court après une balle, on change de côté.
+        around = np.r_[-np.inf, a.hits, np.inf]
+        after = np.searchsorted(around, a.grid, side="right")
+        silent = around[after] - around[after - 1] > SILENCE
+        active &= ~(silent & (np.minimum(around[after] - a.grid, a.grid - around[after - 1]) > 1))
     edges = np.flatnonzero(np.diff(np.r_[0, active.astype(int), 0]))
-    spans = [[a, b] for a, b in zip(edges[::2], edges[1::2]) if score[a:b].max() > threshold + 0.08]
     merged: list[list[int]] = []
-    for a, b in spans:
-        if merged and a - merged[-1][1] < 1.6 * RATE:
-            merged[-1][1] = b
+    for start, end in zip(edges[::2], edges[1::2]):
+        if a.score[start:end].max() <= threshold + 0.08:
+            continue
+        if merged and start - merged[-1][1] < LULL * RATE and not (a.sound and _quiet(a, merged[-1][1], start)):
+            merged[-1][1] = end
         else:
-            merged.append([a, b])
-    last = len(grid) - 1
-    # Le serveur est presque immobile avant de servir : on garde une marge avant et après.
-    return [
-        (round(max(0.0, float(grid[a]) - 0.8), 2), round(float(grid[min(b, last)]) + 0.8, 2))
-        for a, b in merged
-        if (b - a) / RATE >= 2.5
-    ]
+            merged.append([start, end])
+    return [(int(start), int(end)) for start, end in merged if (end - start) / RATE >= 1.2]
+
+
+def _quiet(a: Activity, start: int, end: int) -> bool:
+    """Ce creux fait-il partie d'un long silence ?"""
+    middle = a.grid[(start + end) // 2]
+    k = np.searchsorted(a.hits, middle)
+    return k in (0, len(a.hits)) or a.hits[k] - a.hits[k - 1] > SILENCE
+
+
+def _to_the_hits(hits: np.ndarray, start: float, end: float) -> tuple[float, float]:
+    """Étend un échange aux frappes qui le prolongent, sans aller loin : les voisins jouent aussi."""
+    first, last = start, end
+    for hit in hits[(hits > end) & (hits < end + LOB)]:
+        if hit - last > LOB:
+            break
+        last = float(hit)
+    for hit in hits[(hits > start - LOB) & (hits < start)][::-1]:
+        if first - hit > LOB:
+            break
+        first = float(hit)
+    return first, last
+
+
+def margins(sound: bool) -> tuple[float, float]:
+    """Secondes gardées avant l'engagement et après le point. Sans le son, la dernière balle est plus dure à situer."""
+    return 1.5, 2.0 if sound else 3.0
+
+
+def split_rallies(
+    a: Activity, sensitivity: float = 0, before: float | None = None, after: float | None = None
+) -> list[tuple[float, float]]:
+    """Découpe en points, de l'engagement à la balle morte.
+
+    `sensitivity` va de -1 (peu de points, sûrs) à 1 (beaucoup, quitte à en jeter).
+    """
+    usual = margins(a.sound)
+    before, after = usual[0] if before is None else before, usual[1] if after is None else after
+    spans = []
+    for start, end in cores(a, sensitivity):
+        # Avant de servir, tout le monde attend presque immobile : le point part de la fin de cette attente.
+        first = max(0, start - 4 * RATE)
+        still = np.flatnonzero(a.pace[first : start + 3] < 0.45)
+        serve = min(start, first + int(still[-1])) if len(still) else start
+        opening, closing = float(a.grid[serve]), float(a.grid[min(end, len(a.grid) - 1)])
+        if a.sound:
+            opening, closing = _to_the_hits(a.hits, opening, closing)
+        spans.append([max(0.0, opening - before), closing + after])
+    for one, two in zip(spans, spans[1:]):
+        if two[0] < one[1]:
+            one[1] = two[0] = (one[1] + two[0]) / 2
+    return [(round(x, 2), round(y, 2)) for x, y in spans]
+
+
+def unfinished(a: Activity, start: float, end: float, sensitivity: float = 0) -> tuple[bool, bool]:
+    """Les points qui touchent [start, end] sont-ils coupés par le début ou par la fin de ce qui a été analysé ?"""
+    inside = [(x, y) for x, y in cores(a, sensitivity) if a.grid[x] < end and a.grid[min(y, len(a.grid) - 1)] > start]
+    if not inside:
+        return False, False
+    # Une pause plus longue qu'un creux est la seule preuve que le point est fini, ou pas encore commencé.
+    return inside[0][0] < LULL * RATE, inside[-1][1] > len(a.grid) - LULL * RATE
 
 
 def compare(proposed: list[tuple[float, float]], truth: list[tuple[float, float]]) -> dict:

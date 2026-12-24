@@ -11,7 +11,12 @@ if ! command -v uv >/dev/null; then
 fi
 
 # Récupère la dernière version, si possible. Sans internet, on lance celle qui est là.
-git pull --ff-only --quiet 2>/dev/null
+if [[ -d .git ]]; then
+  git pull --ff-only --quiet 2>/dev/null
+else
+  echo "Copie téléchargée en ZIP : elle ne se met pas à jour toute seule. Pour ne plus avoir à la retélécharger :"
+  echo "  git clone https://github.com/YvanBetremieux/padel-track.git ~/padel-track"
+fi
 
 [[ -d .venv ]] || echo "Première installation : quelques minutes, plusieurs centaines de Mo."
 uv run --no-dev python -m padel "$@" || read "?Padel Track s'est arrêté sur une erreur. Entrée pour fermer."

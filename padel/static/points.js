@@ -6,7 +6,7 @@ const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee' };
 
 export function pointsView(root, video, { refresh }) {
   const player = new Player(video);
-  let points = [], quality = null, canUndo = false, sensitivity = 0, current = null, busy = false;
+  let points = [], quality = null, canUndo = false, sensitivity = 0, margins = null, current = null, busy = false;
 
   const list = h('div', { class: 'panel list' }), line = h('div', { class: 'timeline', role: 'group', 'aria-label': 'Points du match' });
   const cursor = h('b'), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' });
@@ -18,21 +18,31 @@ export function pointsView(root, video, { refresh }) {
     at: () => { const p = find(current), t = player.time; return p && t >= p.start - 0.1 && t <= p.end + 0.1 ? p.start : t; },
     done: async () => { player.forget(); await start(false); await refresh(); },
   });
-  const slider = h('input', { type: 'range', min: -1, max: 1, step: 0.25, 'aria-label': 'Sensibilité de la découpe', onchange: attempt(async () => {
-    accept(await api(`videos/${video.id}/decoupe`, { sensitivity: +slider.value }));
+  const slider = h('input', { type: 'range', min: -1, max: 1, step: 0.25, 'aria-label': 'Sensibilité de la découpe', onchange: () => cut({}) });
+  const cut = attempt(async (change) => {
+    accept(await api(`videos/${video.id}/decoupe`, { sensitivity: +slider.value, ...change }));
     open(points.find((p) => p.status === 'propose') ?? points[0]);
-  }) });
+  });
+  const around = h('div', { class: 'stack', style: { gap: '8px' } });
+  function drawMargins() {
+    if (!margins) return;
+    const pick = (key, text) => h('label', { class: 'row small', style: { 'justify-content': 'space-between' } }, text,
+      h('select', { onchange: (e) => cut({ [key]: +e.target.value }) },
+        [...new Set([0, 1, 1.5, 2, 3, 4, 5, 7, 10, margins[key]])].sort((a, b) => a - b).map((n) => h('option', { value: n, selected: n === margins[key] }, `${String(n).replace('.', ',')} s`))));
+    fill(around, pick('before', 'Avant l’engagement'), pick('after', 'Après le point'),
+      h('p', { class: 'muted small' }, margins.sound ? 'Le son des frappes aide à trouver le début et la fin.' : 'Pas de son exploitable : la fin des points est moins sûre. Augmente la marge si des points sont coupés.'));
+  }
   root.append(h('div', { class: 'review' },
     h('div', { class: 'stack' }, summary, list),
     h('div', {}, title, player.el, bar, line, begin.el, panel),
     h('div', { class: 'stack' },
       h('div', { class: 'panel' }, player.radar),
       h('div', { class: 'panel stack' }, h('h3', {}, 'Découpe automatique'),
-        h('div', { class: 'row small muted', style: { 'justify-content': 'space-between' } }, h('span', {}, 'Moins de points'), h('span', {}, 'Plus de points')), slider,
+        h('div', { class: 'row small muted', style: { 'justify-content': 'space-between' } }, h('span', {}, 'Moins de points'), h('span', {}, 'Plus de points')), slider, around,
         h('p', { class: 'muted small' }, 'Refait la découpe sans toucher aux points déjà validés ou modifiés.')))));
 
   const find = (id) => points.find((p) => p.id === id);
-  const accept = (data) => { ({ points, quality, can_undo: canUndo, sensitivity } = data); slider.value = sensitivity; draw(); };
+  const accept = (data) => { ({ points, quality, can_undo: canUndo, sensitivity, margins } = data); slider.value = sensitivity; drawMargins(); draw(); };
 
   function open(point, play = true) {
     current = point?.id ?? null;

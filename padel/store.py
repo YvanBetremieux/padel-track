@@ -1,13 +1,20 @@
-"""Base SQLite locale et dossiers de travail. Tout est dans `data/`, hors de git."""
+"""Base SQLite locale et dossiers de travail.
+
+Ils sont rangés hors du dossier du logiciel : une nouvelle copie retrouve les matchs déjà ajoutés.
+"""
 
 import json
 import os
+import shutil
 import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-DATA = Path(os.environ.get("PADEL_DATA") or Path(__file__).resolve().parent.parent / "data")
+ROOT = Path(__file__).resolve().parent.parent
+HOME = Path.home() / ("Library/Application Support/Padel Track" if sys.platform == "darwin" else ".local/share/padel-track")
+DATA = Path(os.environ.get("PADEL_DATA") or HOME)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
@@ -16,6 +23,7 @@ CREATE TABLE IF NOT EXISTS videos (
     players TEXT NOT NULL DEFAULT '["Joueur 1", "Joueur 2", "Joueur 3", "Joueur 4"]',
     sensitivity REAL NOT NULL DEFAULT 0,
     match_start REAL NOT NULL DEFAULT 0,     -- ce qui précède (échauffement) est ignoré
+    margin_before REAL, margin_after REAL,   -- secondes gardées autour des points ; NULL : réglage d'office
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -61,13 +69,37 @@ def db() -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
-def setup() -> None:
+def older_data(root: Path = ROOT) -> Path | None:
+    """Données d'une version qui les rangeait encore dans son propre dossier, ici ou dans une copie voisine."""
+    if os.environ.get("PADEL_DATA") or (DATA / "padel.db").exists():
+        return None
+    found = [p for p in (root / "data/padel.db", *root.parent.glob("padel-track*/data/padel.db")) if p.exists()]
+    return max(found, key=lambda p: p.stat().st_mtime).parent if found else None
+
+
+def adopt(old: Path) -> None:
+    """Déplace d'anciennes données ici. La base part en dernier : interrompu, le déplacement reprend au lancement suivant."""
+    DATA.mkdir(parents=True, exist_ok=True)
+    for item in sorted(old.iterdir(), key=lambda p: p.name == "padel.db"):
+        if item.name != "ouvert.lock" and not (DATA / item.name).exists():
+            # D'un disque à l'autre c'est une copie : sous un nom provisoire tant qu'elle n'est pas complète.
+            partial = DATA / f"{item.name}.partiel"
+            if partial.is_dir():
+                shutil.rmtree(partial)
+            shutil.move(item, partial)
+            partial.rename(DATA / item.name)
+
+
+def setup() -> bool:
+    """Crée ou complète la base. Rend True si elle date d'avant la découpe en points entiers."""
     with db() as c:
         c.execute("PRAGMA journal_mode = WAL")
         c.executescript(SCHEMA)
-        # Bases créées avant l'ajout du début de match.
-        if "match_start" not in [r["name"] for r in c.execute("PRAGMA table_info(videos)")]:
-            c.execute("ALTER TABLE videos ADD COLUMN match_start REAL NOT NULL DEFAULT 0")
+        known = [r["name"] for r in c.execute("PRAGMA table_info(videos)")]
+        for column, kind in [("match_start", "REAL NOT NULL DEFAULT 0"), ("margin_before", "REAL"), ("margin_after", "REAL")]:
+            if column not in known:
+                c.execute(f"ALTER TABLE videos ADD COLUMN {column} {kind}")
+        return "margin_after" not in known
 
 
 def folder(video_id: int) -> Path:

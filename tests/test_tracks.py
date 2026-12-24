@@ -3,9 +3,9 @@ import pytest
 
 from padel.detect import lab, merge
 from padel.tracks import (
-    Tracks, activity, compare, follow, identify, movement, players_of, split_rallies,
+    Tracks, activity, compare, follow, identify, movement, players_of, split_rallies, unfinished,
 )  # fmt: skip
-from simulate import SHIRTS, Match
+from simulate import SHIRTS, Match, Realistic, unhurried
 
 MATCH = Match()
 
@@ -42,16 +42,44 @@ def real_player(match, t, pos):
 @pytest.mark.parametrize("sound", [False, True])
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_rallies_match_the_truth(seed, sound):
-    match = Match(seed=seed)
-    grid, score = activity(follow(detections(match, seed)), match.hits if sound else None)
-    result = compare(split_rallies(grid, score), match.rallies)
+    # Sans le son, un changement de côté au pas de course collé à deux échanges ne peut pas en être séparé.
+    match = Match(seed=seed) if sound else unhurried(seed)
+    found = activity(follow(detections(match, seed)), match.hits if sound else None)
+    result = compare(split_rallies(found, before=0, after=0), match.rallies)
     assert result["trouves"] >= 4, result
     assert result["en_trop"] <= 1, result
 
 
+def whole(spans, truth):
+    """Part des points gardés en entier, d'un seul tenant et sans leur voisin."""
+    touching = [[s for s in spans if min(b, s[1]) - max(a, s[0]) > 0.3] for a, b in truth]
+    alone = [len(t) == 1 and sum(min(b, t[0][1]) - max(a, t[0][0]) > 0.3 for a, b in truth) == 1 for t in touching]
+    return np.mean([ok and t[0][0] <= a + 0.2 and t[0][1] >= b - 0.2 for ok, t, (a, b) in zip(alone, touching, truth)])
+
+
+def test_points_are_kept_whole_from_serve_to_dead_ball():
+    """Graines différentes de celles qui ont servi à régler la découpe."""
+    with_sound, silent = [], []
+    for seed in (21, 22, 23):
+        match = Realistic(seed=seed, duration=400, neighbours=0.1)
+        tracks = follow(detections(match, seed))
+        with_sound.append(whole(split_rallies(activity(tracks, match.hits)), match.rallies))
+        silent.append(whole(split_rallies(activity(tracks, None)), match.rallies))
+    assert np.mean(with_sound) > 0.7, with_sound
+    assert np.mean(silent) > 0.3, silent
+
+
+def test_margins_are_respected_and_points_never_overlap():
+    match = Realistic(seed=24, duration=300)
+    found = activity(follow(detections(match)), match.hits)
+    short, long = split_rallies(found, 0, 0, 0), split_rallies(found, 0, 7, 7)
+    assert len(short) == len(long) and all(a[0] >= b[0] and a[1] <= b[1] for a, b in zip(short, long))
+    assert all(a[1] <= b[0] for a, b in zip(long, long[1:]))
+
+
 def test_sensitivity_gives_more_time_in_play(tracks):
-    grid, score = activity(tracks, None)
-    played = [sum(b - a for a, b in split_rallies(grid, score, s)) for s in (-1, 0, 1)]
+    found = activity(tracks, None)
+    played = [sum(b - a for a, b in split_rallies(found, s)) for s in (-1, 0, 1)]
     assert played[0] <= played[1] <= played[2] and played[0] < played[2]
 
 
@@ -106,8 +134,8 @@ def test_distance_is_close_to_reality(tracks):
 
 def test_empty_or_absurd_input_does_not_crash():
     empty = follow([(i / 6, []) for i in range(300)])
-    grid, score = activity(empty, None)
-    assert split_rallies(grid, score) == []
+    assert split_rallies(activity(empty, None)) == []
+    assert unfinished(activity(empty, None), 0, 50) == (False, False)
     points = [{"start": 1, "end": 5}]
     identify(empty, points)
     assert sorted(players_of(points[0])) == [1, 2, 3, 4]

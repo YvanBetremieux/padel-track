@@ -7,7 +7,7 @@ from functools import lru_cache
 import numpy as np
 
 from padel.store import folder, get_video
-from padel.tracks import Tracks, activity, compare, identify, movement, split_rallies
+from padel.tracks import Activity, Tracks, activity, compare, identify, margins, movement, split_rallies
 
 OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": "Faute provoquée"}
 FIELDS = (
@@ -63,15 +63,33 @@ def _identify(c: sqlite3.Connection, video_id: int, keep_teams: bool) -> None:
         )
 
 
+def get_activity(c: sqlite3.Connection, video_id: int, tracks: Tracks) -> Activity:
+    sound = folder(video_id) / "hits.npy"
+    begin = get_video(c, video_id)["match_start"]
+    return activity(tracks, np.load(sound) if sound.exists() else None, begin)
+
+
+def get_margins(c: sqlite3.Connection, video_id: int) -> dict:
+    """Marges choisies, ou celles d'office, et si le son a servi."""
+    video, tracks = get_video(c, video_id), get_tracks(video_id)
+    sound = tracks is not None and get_activity(c, video_id, tracks).sound
+    before, after = margins(sound)
+    return {
+        "before": before if video["margin_before"] is None else video["margin_before"],
+        "after": after if video["margin_after"] is None else video["margin_after"],
+        "sound": bool(sound),
+    }
+
+
 def segment(c: sqlite3.Connection, video_id: int, sensitivity: float) -> None:
     """Refait la découpe automatique, sans toucher aux points validés, supprimés ou ajoutés à la main."""
     tracks = get_tracks(video_id)
     if tracks is None:
         raise BadEdit("Lance d'abord l'analyse.")
-    sound = folder(video_id) / "hits.npy"
-    begin = get_video(c, video_id)["match_start"]
-    grid, score = activity(tracks, np.load(sound) if sound.exists() else None, begin)
-    found = [(max(a, begin), b) for a, b in split_rallies(grid, score, sensitivity)]
+    video = get_video(c, video_id)
+    begin, end = video["match_start"], video["info"]["duration"]
+    spans = split_rallies(get_activity(c, video_id, tracks), sensitivity, video["margin_before"], video["margin_after"])
+    found = [(max(a, begin), min(b, end)) for a, b in spans]
     c.execute("UPDATE videos SET sensitivity = ? WHERE id = ?", [sensitivity, video_id])
     c.execute("DELETE FROM proposals WHERE video_id = ?", [video_id])
     c.executemany("INSERT INTO proposals VALUES (?, ?, ?)", [(video_id, a, b) for a, b in found])

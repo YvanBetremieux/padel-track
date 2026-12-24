@@ -6,6 +6,8 @@ import socket
 import threading
 import time
 import webbrowser
+from pathlib import Path
+from typing import TextIO
 
 import uvicorn
 
@@ -37,24 +39,37 @@ def open_when_ready(port: int) -> None:
         time.sleep(0.2)
 
 
+def claim(home: Path) -> TextIO | str:
+    """Verrouille ce dossier de données, ou rend l'adresse du Padel Track qui l'utilise déjà."""
+    home.mkdir(parents=True, exist_ok=True)
+    lock = (home / "ouvert.lock").open("a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+    except BlockingIOError:
+        lock.seek(0)
+        return f"http://127.0.0.1:{lock.read().strip() or PORT}/"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Analyse locale de vidéos de padel.")
     parser.add_argument("--port", type=int, default=PORT, help="le suivant est pris s'il est occupé")
     parser.add_argument("--no-browser", action="store_true", help="n'ouvre pas le navigateur")
     args = parser.parse_args()
 
-    # Un seul Padel Track à la fois sur les mêmes données. Le verrou disparaît avec le processus.
-    store.DATA.mkdir(parents=True, exist_ok=True)
-    with (store.DATA / "ouvert.lock").open("a+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            lock.seek(0)
-            url = f"http://127.0.0.1:{lock.read().strip() or PORT}/"
-            print(f"Padel Track est déjà ouvert : {url}")
+    old = store.older_data()
+    for home in filter(None, (old, store.DATA)):
+        # Un seul Padel Track à la fois sur les mêmes données. Le verrou disparaît avec le processus.
+        lock = claim(home)
+        if isinstance(lock, str):
+            print(f"Padel Track est déjà ouvert : {lock}")
             if not args.no_browser:
-                webbrowser.open(url)
+                webbrowser.open(lock)
             return
+        if home == old:
+            print(f"Tes matchs sont maintenant gardés dans {store.DATA}, d'une version à l'autre.")
+            store.adopt(old)
+    with lock:
         port = free_port(args.port)
         lock.truncate(0)
         lock.write(str(port))

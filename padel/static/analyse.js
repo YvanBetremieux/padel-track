@@ -3,13 +3,13 @@ import { activeJob, api, attempt, clock, COLORS, fill, h, long, number, toast } 
 import { controls, matchStart, Player } from './player.js';
 
 export function analyseView(root, video, { refresh, go }) {
-  let player = null, model = 'nano';
+  let player = null, model = 'nano', minutes = +(localStorage.getItem('essai') ?? 5);
   const left = h('div'), right = h('div', { class: 'stack' }), below = h('div', { style: { 'margin-top': '20px' } });
   root.append(h('div', { class: 'split' }, left, right), below);
 
   const launch = (body) => attempt(async () => {
     const whole = last() && full(last());
-    if (whole && !confirm(`${body.duration ? 'Cet essai d’une minute remplacera l’analyse du match entier' : 'Le match entier est déjà analysé. Recommencer'} ? Seuls les points déjà validés ou modifiés à la main sont conservés.`)) return;
+    if (whole && !confirm(`${body.duration ? 'Cet essai remplacera l’analyse du match entier' : 'Le match entier est déjà analysé. Recommencer'} ? Seuls les points déjà validés ou modifiés à la main sont conservés.`)) return;
     await api(`videos/${video.id}/analyse`, { model, ...body });
     toast('Analyse lancée.');
     await refresh();
@@ -37,15 +37,18 @@ export function analyseView(root, video, { refresh, go }) {
   function side() {
     const busy = ['attente', 'en cours'].includes(activeJob(video, 'analyse')?.status), result = last();
     const partial = result && !full(result), late = result && !partial && result.debut > video.match_start + 1;
-    const from = () => Math.min(Math.max(player?.time ?? 0, video.match_start), Math.max(0, video.info.duration - 60));
+    const from = () => Math.min(Math.max(player?.time ?? 0, video.match_start), Math.max(0, video.info.duration - 60 * minutes));
+    const cost = result?.vitesse ? ` Environ ${long((60 * minutes) / result.vitesse)} de calcul.` : '';
     fill(right, 
       h('div', { class: 'panel stack' },
         h('h2', {}, 'Rechercher les joueurs'),
         [['nano', 'Nano', 'le plus rapide'], ['small', 'Small', 'plus lent, plus précis']].map(([key, name, note]) =>
           h('label', { class: 'check' }, h('input', { type: 'radio', name: 'model', checked: model === key, onchange: () => (model = key) }),
             h('span', {}, `${name} `, h('span', { class: 'muted small' }, note)))),
-        h('button', { class: result ? '' : 'main', disabled: busy || !video.ready, onclick: () => launch({ start: from(), duration: 60 })() }, 'Essayer sur 1 minute'),
-        h('p', { class: 'muted small' }, 'L’essai part de l’instant affiché dans le lecteur, jamais avant le début du match : choisis un moment de jeu.'),
+        h('label', { class: 'row' }, 'Durée de l’essai', h('select', { onchange: (e) => { minutes = +e.target.value; localStorage.setItem('essai', minutes); side(); } },
+          [1, 2, 5, 10, 15, 20].map((n) => h('option', { value: n, selected: n === minutes }, `${n} min`)))),
+        h('button', { class: result ? '' : 'main', disabled: busy || !video.ready, onclick: () => launch({ start: from(), duration: 60 * minutes })() }, `Essayer sur ${minutes} minute${minutes > 1 ? 's' : ''}`),
+        h('p', { class: 'muted small' }, 'L’essai part de l’instant affiché dans le lecteur, jamais avant le début du match. Il se prolonge un peu s’il coupe un point.' + cost),
         h('button', { class: result ? 'main' : '', disabled: busy, onclick: launch({}) }, 'Analyser tout le match'),
         h('p', { class: 'muted small' }, 'Tu peux fermer la page pendant l’analyse. Si le logiciel s’arrête, elle reprend où elle en était.')),
       result && h('div', { class: 'panel stack' },

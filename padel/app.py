@@ -102,7 +102,11 @@ runner = Runner()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    setup()
+    if setup():  # nouvelle méthode de découpe : les points non vérifiés en profitent tout de suite
+        with db() as c:
+            for row in c.execute("SELECT id, sensitivity FROM videos").fetchall():
+                if pts.get_tracks(row["id"]) is not None:
+                    pts.segment(c, row["id"], row["sensitivity"])
     runner.start()
     yield
     runner.stop()
@@ -399,6 +403,7 @@ def review(c, video_id: int) -> dict:
         "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
         "quality": pts.quality(c, video_id),
         "sensitivity": find(c, video_id)["sensitivity"],
+        "margins": pts.get_margins(c, video_id),
     }
 
 
@@ -429,6 +434,8 @@ def edit_points(video_id: int, action: str, body: Edit):
 
 class Cut(BaseModel):
     sensitivity: float = Field(ge=-1, le=1)
+    before: float | None = Field(None, ge=0, le=15)  # secondes gardées avant l'engagement ; None : ne pas changer
+    after: float | None = Field(None, ge=0, le=15)
 
 
 @app.post("/api/videos/{video_id}/decoupe")
@@ -436,6 +443,9 @@ def cut_again(video_id: int, body: Cut):
     with db() as c:
         find(c, video_id)
         pts.remember(c, video_id)
+        for name, value in (("margin_before", body.before), ("margin_after", body.after)):
+            if value is not None:
+                c.execute(f"UPDATE videos SET {name} = ? WHERE id = ?", [value, video_id])
         pts.segment(c, video_id, body.sensitivity)
         return review(c, video_id)
 

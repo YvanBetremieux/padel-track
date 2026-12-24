@@ -20,8 +20,11 @@ from padel import points as pts
 from padel.audio import hits
 from padel.court import Court
 from padel.store import db, folder, get_video
-from padel.tracks import follow
+from padel.tracks import Activity, Tracks, follow, split_rallies, unfinished
 from padel.video import concat, encode
+
+FPS = 6  # comme padel.detect, dont l'import est lent
+STEP, EXTRA = 10, 60  # secondes : un essai se prolonge par tranches, jusqu'à cette limite de chaque côté
 
 
 class Job:
@@ -30,6 +33,7 @@ class Job:
             row = c.execute("SELECT * FROM jobs WHERE id = ?", [job_id]).fetchone()
             self.video = get_video(c, row["video_id"])
         self.id, self.kind, self.params = job_id, row["kind"], json.loads(row["params"])
+        self.progress = row["progress"]
         self.source, self.told = Path(self.video["path"]), 0.0
 
     def tell(self, progress: float, message: str, force: bool = False) -> None:
@@ -73,50 +77,46 @@ class Job:
         """Détecte les joueurs image par image, puis fait le suivi et la découpe en points."""
         from padel.detect import Detector
 
-        video_id, p = self.video["id"], self.params
+        video_id, p, length = self.video["id"], self.params, self.video["info"]["duration"]
         start, end = p["start"], p["end"]
         with db() as c:
             if not p.get("commence"):
                 c.execute("DELETE FROM frames WHERE video_id = ?", [video_id])
                 p["commence"] = True
                 c.execute("UPDATE jobs SET params = ? WHERE id = ?", [json.dumps(p), self.id])
-            last = c.execute("SELECT max(t) FROM frames WHERE video_id = ?", [video_id]).fetchone()[0]
-        begin = start if last is None else last + 1e-3
-        self.tell((begin - start) / (end - start), "Chargement du modèle (téléchargé la première fois)", force=True)
+        self.tell(self.progress, "Chargement du modèle (téléchargé la première fois)", force=True)
         court, content = Court.from_dict(self.video["calibration"]["court"]), tuple(self.video["content"])
         detector = Detector(p["model"], court, content)
+        self.count, self.scanned, self.elapsed = 0, 0.0, 0.0
 
-        began, count, batch = time.monotonic(), 0, []
-
-        def flush() -> None:
-            with db() as c:
-                c.executemany("INSERT OR REPLACE INTO frames VALUES (?, ?, ?)", batch)
-            batch.clear()
-
-        for t, people in detector.run(self.source, begin, end):
-            batch.append((video_id, t, json.dumps(people)))
-            count += 1
-            if len(batch) >= 60:
-                flush()
-            left = (time.monotonic() - began) * (end - t) / max(t - begin, 1e-6)
-            self.tell((t - start) / (end - start), f"Recherche des joueurs, encore {duration(left)}" if count > 30 else
-                      "Recherche des joueurs")  # fmt: skip
-        flush()
-        elapsed = time.monotonic() - began
-
-        self.tell(1, "Suivi et découpe en points", force=True)
-        with db() as c:
-            rows = c.execute("SELECT t, people FROM frames WHERE video_id = ? ORDER BY t", [video_id])
-            frames = [(r["t"], json.loads(r["people"])) for r in rows]
-        if not frames:
-            raise ValueError("Aucune image lue sur cet intervalle.")
-        tracks = follow(frames)
+        self.scan(detector, start, end)
+        tracks = self.follow()
+        if not p.get("entier"):
+            # Un essai s'arrête rarement entre deux points : on le prolonge pour ne pas en couper un.
+            low, high = start, end
+            first, last = max(self.video["match_start"], start - EXTRA), min(length, end + EXTRA)
+            while True:
+                with db() as c:
+                    activity = pts.get_activity(c, video_id, tracks)
+                begun, going = unfinished(activity, start, end, self.video["sensitivity"])
+                if going and high < last - 0.5:
+                    span = high, min(high + STEP, last)
+                    high = span[1]
+                elif begun and low > first + 0.5:
+                    span = max(low - STEP, first), low
+                    low = span[0]
+                else:
+                    break
+                self.scan(detector, *span, "Un point est en cours, l'essai continue jusqu'au bout")
+                tracks = self.follow()
+            start, end = self.trim(tracks, activity, start, end)
+            tracks = self.follow()
         tracks.save(folder(video_id) / "tracks.npz")
         with db() as c:
             pts.segment(c, video_id, self.video["sensitivity"])
             c.execute("DELETE FROM undo WHERE video_id = ?", [video_id])  # annuler ne doit pas vider l'analyse
+        speed, count = self.scanned / self.elapsed if self.count else None, self.count
         seen = np.isfinite(tracks.box[:, :, 0])
-        speed = (end - begin) / elapsed if count else None
         return {
             "debut": start,
             "fin": end,
@@ -132,6 +132,52 @@ class Job:
             "opposes": round(100 * float(seen[:, 2:].all(1).mean()), 1),
             "les_4": round(100 * float(seen.all(1).mean()), 1),
         }
+
+    def scan(self, detector, start: float, end: float, note: str = "") -> None:
+        """Détecte les joueurs sur un intervalle, à partir de la dernière image déjà enregistrée."""
+        video_id, batch, done = self.video["id"], [], 0
+        with db() as c:
+            row = c.execute("SELECT max(t) FROM frames WHERE video_id = ? AND t >= ? AND t < ?", [video_id, start, end])
+            last = row.fetchone()[0]
+        begin, began = start if last is None else last + 1e-3, time.monotonic()
+
+        def flush() -> None:
+            with db() as c:
+                c.executemany("INSERT OR REPLACE INTO frames VALUES (?, ?, ?)", batch)
+            batch.clear()
+
+        for t, people in detector.run(self.source, begin, end):
+            batch.append((video_id, t, json.dumps(people)))
+            done += 1
+            if len(batch) >= 60:
+                flush()
+            left = (time.monotonic() - began) * (end - t) / max(t - begin, 1e-6)
+            text = f"Recherche des joueurs, encore {duration(left)}" if done > 30 else "Recherche des joueurs"
+            self.tell((t - start) / (end - start), note or text)
+        flush()
+        if done:
+            self.count += done
+            self.scanned += end - begin
+            self.elapsed += time.monotonic() - began
+
+    def follow(self) -> Tracks:
+        self.tell(1, "Suivi et découpe en points", force=True)
+        with db() as c:
+            rows = c.execute("SELECT t, people FROM frames WHERE video_id = ? ORDER BY t", [self.video["id"]])
+            frames = [(r["t"], json.loads(r["people"])) for r in rows]
+        if not frames:
+            raise ValueError("Aucune image lue sur cet intervalle.")
+        return follow(frames)
+
+    def trim(self, tracks: Tracks, activity: Activity, start: float, end: float) -> tuple[float, float]:
+        """Garde l'intervalle demandé et les points qui le touchent, pas les bouts de points voisins."""
+        spans = split_rallies(activity, self.video["sensitivity"], self.video["margin_before"], self.video["margin_after"])
+        spans = [(a, b) for a, b in spans if a < end and b > start]
+        low = max(float(tracks.t[0]), min([start, *(a for a, _ in spans)]))
+        high = min(float(tracks.t[-1]) + 1 / FPS, max([end, *(b for _, b in spans)]))
+        with db() as c:
+            c.execute("DELETE FROM frames WHERE video_id = ? AND (t < ? OR t > ?)", [self.video["id"], low, high])
+        return round(low, 2), round(high, 2)
 
     def export(self) -> dict:
         """Match sans les pauses, ou clips par joueur avec un montage chacun."""
