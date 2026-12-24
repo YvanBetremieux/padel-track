@@ -1,0 +1,18 @@
+[project]
+name = "padel-track"
+version = "0.1.0"
+description = "Analyse locale de vidéos de padel"
+requires-python = ">=3.12"
+dependencies = [
+    "av>=19.1",          # BSD-3 : décodage/encodage avec les timestamps réels
+    "numpy",
+    "pillow>=11",
+    "rfdetr>=1.14,<2",   # Apache 2.0 (Nano et Small)
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

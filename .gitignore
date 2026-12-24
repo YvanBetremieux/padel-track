@@ -1,0 +1,19 @@
+# Vidéos, résultats et poids : jamais dans git (le dépôt est public)
+videos/
+telechargement/
+data/
+weights/
+*.mp4
+*.mov
+*.mkv
+*.m4v
+*.pth
+*.pt
+*.onnx
+*.mlpackage/
+
+.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+.DS_Store
