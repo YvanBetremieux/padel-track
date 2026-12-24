@@ -154,7 +154,7 @@ export function pointsView(root, video) {
   draw();
   start();
   return {
-    update: (_, finished) => finished && (player.forget(), start()),
+    update: (_, finished) => { if (finished.includes('analyse')) { player.forget(); start(); } },
     destroy: () => { removeEventListener('keydown', keys); player.destroy(); },
   };
 }

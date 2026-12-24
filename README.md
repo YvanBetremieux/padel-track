@@ -2,7 +2,7 @@
 
 Repère les points dans la vidéo d'un match de padel, retire les pauses, et sort des stats et des clips par joueur.
 
-Le logiciel tourne entièrement sur ta machine, avec une page web locale comme interface. La vidéo n'est ni copiée, ni envoyée. Internet sert seulement à l'installation, au téléchargement du modèle (une fois) et aux mises à jour.
+Le logiciel tourne entièrement sur ta machine, avec une page web locale comme interface. L'original reste où il est, et rien n'est envoyé. Internet sert seulement à l'installation, au téléchargement du modèle (une fois) et aux mises à jour.
 
 ## Installer (Mac)
 

@@ -70,7 +70,16 @@ export function analyseView(root, video, { refresh, go }) {
         h('img', { src: `/api/videos/${video.id}/portrait/${i + 1}.jpg?${Date.now()}`, alt: `Joueur ${i + 1}`, onerror: (e) => (e.target.style.visibility = 'hidden') }), input)))));
   }
 
-  const all = () => { stage(); side(); people(); };
-  all();
-  return { update: (_, finished) => (finished ? all() : side()), destroy: () => player?.destroy() };
+  stage();
+  side();
+  people();
+  return {
+    // Ne recrée le lecteur que s'il a du nouveau à montrer : sinon il perdrait la position choisie.
+    update: (_, finished) => {
+      if (finished.includes('lecture') || finished.includes('analyse')) stage();
+      if (finished.includes('analyse')) people();
+      side();
+    },
+    destroy: () => player?.destroy(),
+  };
 }

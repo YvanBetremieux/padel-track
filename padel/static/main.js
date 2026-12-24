@@ -49,14 +49,15 @@ function header(video, tab) {
   ] : []));
 }
 
-/** Recharge l'état de la vidéo ; la vue ne se redessine que si une tâche s'est terminée. */
+/** Recharge l'état de la vidéo et dit à la vue ce qui vient de se terminer : « lecture », « analyse », « export ». */
 async function refresh() {
   if (!current) return;
   const { video, view, tab } = current;
   const fresh = await api(`videos/${video.id}`);
   if (current?.video !== video) return;
-  const done = (v) => `${v.ready}${v.analysed}${v.jobs.filter((j) => j.status === 'fini').map((j) => j.id)}`;
-  const finished = done(video) !== done(fresh);
+  const before = new Set(video.jobs.filter((j) => j.status === 'fini').map((j) => j.id));
+  const finished = fresh.jobs.filter((j) => j.status === 'fini' && !before.has(j.id)).map((j) => j.kind);
+  if (fresh.ready && !video.ready) finished.push('lecture');
   Object.assign(video, fresh);
   header(video, tab);
   tasks([video]);
@@ -110,7 +111,7 @@ async function library(quiet = false) {
   fill($('#view'), h('div', { class: 'library stack' },
     h('div', { class: 'panel stack' },
       h('h2', {}, 'Ajouter un match'),
-      h('p', { class: 'muted' }, 'La vidéo est lue là où elle se trouve. Elle n’est ni copiée, ni envoyée sur internet.'),
+      h('p', { class: 'muted' }, 'L’original reste où il est, sans être modifié. Rien n’est envoyé sur internet.'),
       h('div', { class: 'row' }, h('button', { class: 'main', onclick: attempt(async () => add((await api('pick', {})).path)) }, 'Choisir une vidéo…')),
       h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); add(field.value); } },
         h('span', { class: 'muted small' }, 'ou colle son chemin'), field, h('button', {}, 'Ajouter'))),
