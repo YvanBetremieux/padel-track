@@ -199,6 +199,43 @@ def test_a_forced_error_names_who_forced_it(client, clip):
     assert [p["forced_by"] for p in halves["points"][:2]] == [None, 1]
 
 
+def test_a_point_can_be_stretched_up_to_its_neighbours(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}/points"
+    points = client.get(url).json()["points"]
+    first, second, last = points[0], points[1], points[-1]
+
+    def stretch(point, edge, by, status=200):
+        answer = client.post(f"{url}/stretch", json={"id": point["id"], "edge": edge, "by": by})
+        assert answer.status_code == status, answer.text
+        if status == 200:
+            now = next(p for p in answer.json()["points"] if p["id"] == point["id"])
+            return now["start"], now["end"]
+        return answer.json()["detail"]
+
+    client.post(f"{url}/validate", json={"id": first["id"]})
+    assert stretch(first, "end", 1) == pytest.approx((first["start"], first["end"] + 1))
+    assert stretch(first, "end", -0.5) == pytest.approx((first["start"], first["end"] + 0.5))
+    assert client.get(url).json()["points"][0]["status"] == "valide"
+    back = client.post(f"{url}/undo", json={}).json()["points"][0]
+    assert back["end"] == pytest.approx(first["end"] + 1)
+
+    # Jamais sur le voisin, ni hors de la vidéo.
+    assert stretch(first, "end", 30)[1] == second["start"]
+    assert "suivant" in stretch(first, "end", 1, 400)
+    assert "précédent" in stretch(second, "start", 1, 400)
+    assert stretch(second, "start", -0.5)[0] == pytest.approx(second["start"] + 0.5)
+    assert stretch(first, "end", 1)[1] == pytest.approx(second["start"] + 0.5)
+    assert stretch(first, "start", 30)[0] == 0
+    assert "commence là" in stretch(first, "start", 1, 400)
+    assert stretch(last, "end", 30)[1] <= 108
+    assert "plus court" in stretch(last, "end", -30, 400)
+
+    # La nouvelle découpe ne défait pas ce réglage.
+    client.post(f"/api/videos/{video_id}/decoupe", json={"sensitivity": 0.5})
+    assert client.get(url).json()["points"][0]["start"] == 0
+
+
 def test_match_start_sets_the_warm_up_aside(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"

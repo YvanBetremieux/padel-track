@@ -214,6 +214,10 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
         if not 0 <= point["start"] < point["end"] - 0.5:
             raise BadEdit("Le début doit être avant la fin.")
         changed = [point]
+    elif action == "stretch":
+        before = points[index - 1] if index else None
+        _stretch(point, body["edge"], float(body["by"]), before, after, get_video(c, video_id))
+        changed = [point]
     elif action == "validate":
         point["status"] = "valide"
         changed = [point]
@@ -252,6 +256,27 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
     if action in ("split", "merge", "flip"):
         _identify(c, video_id, keep_teams=True)
     return target
+
+
+def _stretch(point: dict, edge: str, by: float, before: dict | None, after: dict | None, video: dict) -> None:
+    """Ajoute `by` secondes à un bout du point, ou en retire si c'est négatif, sans mordre sur ses voisins."""
+    if edge == "end":
+        room = (after["start"] if after else video["info"]["duration"]) - point["end"]
+    else:
+        room = point["start"] - (before["end"] if before else video["match_start"])
+    if by > 0 and room < 0.05:
+        if (after if edge == "end" else before) is None:
+            raise BadEdit("La vidéo s'arrête là." if edge == "end" else "Le match commence là.")
+        raise BadEdit(
+            "Le point suivant commence juste après. Rogne d'abord son début."
+            if edge == "end"
+            else "Le point précédent finit juste avant. Rogne d'abord sa fin."
+        )
+    by = min(by, max(room, 0))
+    if point["end"] - point["start"] + by < 1:
+        raise BadEdit("Le point ne peut pas être plus court.")
+    point[edge] = round(point[edge] + (by if edge == "end" else -by), 2)
+    point["manual"] = 1
 
 
 def opponents(player: int) -> tuple[int, int]:

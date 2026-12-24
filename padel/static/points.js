@@ -13,6 +13,10 @@ export function pointsView(root, video, { refresh }) {
   const clip = clipBar(player), where = h('span', {}, 'Couper ici');
   const scissors = h('button', { disabled: true, onclick: () => ACTIONS.c() }, where, h('kbd', {}, 'C'));
   const bar = controls(player, { bar: false, extra: scissors });
+  const edge = (name, by, title, key) => h('button', { title, 'aria-label': title, onclick: () => stretch(name, by) }, `${by > 0 ? '+' : '−'} ${number(Math.abs(by), by % 1 ? 1 : 0)} s`, key && h('kbd', {}, key));
+  const edges = h('div', { class: 'edges tools' },
+    h('div', { class: 'row' }, h('span', { class: 'muted small' }, 'Début'), edge('start', 1, 'Ajoute 1 seconde avant le début du point'), edge('start', -0.5, 'Rogne une demi-seconde au début du point')),
+    h('div', { class: 'row' }, h('span', { class: 'muted small' }, 'Fin'), edge('end', -0.5, 'Rogne une demi-seconde à la fin du point', 'R'), edge('end', 1, 'Ajoute 1 seconde après la fin du point', 'L')));
   const begin = matchStart(player, {
     key: 'M',
     hint: 'Ouvre le premier vrai point du match, puis clique : l’échauffement sera ignoré.',
@@ -77,7 +81,7 @@ export function pointsView(root, video, { refresh }) {
   }
   root.append(h('div', { class: 'review' },
     h('div', { class: 'stack' }, summary, list),
-    h('div', {}, title, player.el, clip.el, bar, line, begin.el, panel),
+    h('div', {}, title, player.el, clip.el, edges, bar, line, begin.el, panel),
     h('div', { class: 'stack' },
       h('div', { class: 'panel' }, player.radar),
       h('div', { class: 'panel stack' }, h('h3', {}, 'Découpe automatique'),
@@ -105,6 +109,7 @@ export function pointsView(root, video, { refresh }) {
       if (['flip', 'swap', 'undo', 'split', 'merge', 'add'].includes(action)) player.forget();
       accept(data);
       if (!follow) return;
+      if (action === 'stretch') return replay(before, find(before?.id), body.edge);
       const shown = find(data.show) ?? (action === 'undo' ? find(before?.id) ?? points.find((p) => p.end > at) : null);
       // Même point, mêmes bornes : ne pas relancer la lecture depuis le début.
       if (shown && shown.id === before?.id && shown.start === before.start && shown.end === before.end) return;
@@ -114,6 +119,20 @@ export function pointsView(root, video, { refresh }) {
     } finally { busy = false; }
   });
 
+  /** Le point vient de changer de longueur : la boucle le suit, et on revoit l'endroit de la coupe. */
+  function replay(before, point, side) {
+    if (!point || point.id !== current) return;
+    player.range = { start: point.start, end: point.end, loop: true };
+    const seam = Math.min(before.end, point.end), t = player.time;
+    // Déjà près de la fin : la lecture continue dans ce qui vient d'être ajouté, même après plusieurs appuis.
+    if (side === 'start') player.seek(point.start);
+    else if (t < seam - 5 || t > point.end - 0.3) player.seek(Math.max(point.start, seam - 1.5));
+    player.play();
+  }
+  // Les appuis rapprochés s'ajoutent, au lieu d'être perdus pendant l'envoi du précédent.
+  let turn = Promise.resolve();
+  const stretch = (name, by) => { const id = current; if (id) turn = turn.then(() => send('stretch', { id, edge: name, by })); };
+
   const move = (step) => {
     const index = points.findIndex((p) => p.id === current);
     const target = index >= 0 ? points[index + step] : step > 0 ? points.find((p) => p.start > player.time) : points.findLast((p) => p.end < player.time);
@@ -121,6 +140,7 @@ export function pointsView(root, video, { refresh }) {
   };
   const choose = (key, value) => { const p = find(current); if (p) send('set', { id: p.id, [key]: p[key] === value ? null : value }); };
   const validate = async () => {
+    await turn;
     const index = points.findIndex((p) => p.id === current);
     if (index < 0) return;
     await send('validate', { id: current }, false);
@@ -142,6 +162,8 @@ export function pointsView(root, video, { refresh }) {
     i: () => current && send('set', { id: current, start: +player.time.toFixed(2) }),
     o: () => current && send('set', { id: current, end: +player.time.toFixed(2) }),
     c: () => current && send('split', { id: current, at: +player.time.toFixed(2) }),
+    l: () => stretch('end', 1),
+    r: () => stretch('end', -0.5),
     f: on('merge'),
     a: () => send('add', { at: +player.time.toFixed(2) }),
     m: () => begin.here(),
@@ -207,6 +229,7 @@ export function pointsView(root, video, { refresh }) {
       h('span', { class: 'muted' }, point ? `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s` : 'Appuie sur A pour ajouter un point ici.'));
     title.style.marginBottom = '10px';
     clip.show(point, rhythm);
+    edges.hidden = !point;
 
     const none = !point;
     panel.style.marginTop = '10px';

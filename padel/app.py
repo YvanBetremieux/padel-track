@@ -491,6 +491,8 @@ class Edit(BaseModel):
     outcome: str | None = None
     forced_by: int | None = None
     side: str | None = Field(None, pattern="^(near|far)$")
+    edge: str | None = Field(None, pattern="^(start|end)$")
+    by: float | None = Field(None, ge=-30, le=30)
 
 
 @app.post("/api/videos/{video_id}/points/{action}")

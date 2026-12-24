@@ -31,6 +31,7 @@ Sans le double-clic : `uv run --no-dev python -m padel`.
 | `5` `6` | après une faute provoquée : l'adversaire qui l'a provoquée (facultatif) |
 | `Entrée` | valider et passer au suivant |
 | `⌫` `Z` | supprimer, annuler |
+| `L` `R` | allonger la fin d'1 s, la rogner d'une demi-seconde (le début se règle à la souris) |
 | `I` `O` | début ici, fin ici |
 | `C` `F` `A` | couper, fusionner avec le suivant, ajouter un point |
 | `M` | le match commence à ce point, ce qui précède est ignoré |
