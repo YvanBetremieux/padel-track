@@ -371,9 +371,12 @@ def last_analysis(c, video_id: int) -> dict | None:
     return next((j["result"] for j in describe(c, video_id)["jobs"] if j["kind"] == "analyse" and j["status"] == "fini"), None)
 
 
-def forget(c, video_id: int) -> None:
+SEARCH = "kind = 'analyse' AND json_extract(params, '$.points') IS NOT NULL"  # recherche des points suivants
+
+
+def forget(c, video_id: int, which: str = "kind = 'analyse'") -> None:
     """Abandonne une analyse arrêtée. Les points qu'elle a déjà donnés restent, et la suivante repart de là."""
-    stopped = "video_id = ? AND kind = 'analyse' AND status IN ('pause', 'erreur')"
+    stopped = f"video_id = ? AND {which} AND status IN ('pause', 'erreur')"
     c.execute(f"UPDATE jobs SET status = 'fini', message = '' WHERE {stopped} AND result IS NOT NULL", [video_id])
     c.execute(f"DELETE FROM jobs WHERE {stopped}", [video_id])
 
@@ -387,7 +390,7 @@ def search_next(c, video_id: int, last: dict, points: int) -> None:
 def keep_ahead(c, video_id: int) -> None:
     """Cherche la suite dès qu'il reste moins de points à valider que l'avance demandée."""
     video, last = find(c, video_id), last_analysis(c, video_id)
-    if not video["ahead"] or last is None or video["info"]["duration"] - last["fin"] < 1:
+    if not video["ahead"] or video["by_hand"] or last is None or video["info"]["duration"] - last["fin"] < 1:
         return
     todo = len(pts.played(c, video_id, "propose"))
     busy = c.execute("SELECT 1 FROM jobs WHERE video_id = ? AND kind = 'analyse' AND status != 'fini'", [video_id]).fetchone()
@@ -408,6 +411,31 @@ def set_ahead(video_id: int, body: Ahead):
         return describe(c, video_id)
 
 
+class ByHand(BaseModel):
+    on: bool
+
+
+@app.post("/api/videos/{video_id}/main")
+def cut_by_hand(video_id: int, body: ByHand):
+    """Découpe à la main : le logiciel n'ajoute plus de points et retire ceux que personne n'a vérifiés.
+
+    Rien n'est perdu : le retour à la découpe automatique les recalcule.
+    """
+    with db() as c:
+        find(c, video_id)
+        searches = [r["id"] for r in c.execute(f"SELECT id FROM jobs WHERE video_id = ? AND {SEARCH}", [video_id])]
+    for job_id in searches if body.on else []:
+        runner.pause(job_id)
+    with db(alone=True) as c:
+        c.execute("UPDATE videos SET by_hand = ?, ahead = 0 WHERE id = ?", [body.on, video_id])
+        if body.on:
+            forget(c, video_id, SEARCH)
+            pts.withdraw(c, video_id)
+        elif pts.get_tracks(video_id) is not None:
+            pts.segment(c, video_id, find(c, video_id)["sensitivity"])
+        return describe(c, video_id)
+
+
 @app.post("/api/videos/{video_id}/analyse")
 def analyse(video_id: int, body: Analysis):
     with db() as c:
@@ -424,6 +452,8 @@ def analyse(video_id: int, body: Analysis):
         forget(c, video_id)  # une analyse en pause serait mélangée à la nouvelle
         if body.points:
             last = last_analysis(c, video_id)
+            if video["by_hand"]:
+                raise HTTPException(400, "Ce match est découpé à la main.")
             if last is None:
                 raise HTTPException(400, "Lance d'abord un essai.")
             if length - last["fin"] < 1:

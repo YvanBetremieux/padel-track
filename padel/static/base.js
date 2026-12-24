@@ -69,6 +69,16 @@ export const COLORS = ['', '#ffc53d', '#ff7ab6', '#5be3b0', '#cdb4ff'];
 export const OUTCOMES = { gagnant: 'Coup gagnant', directe: 'Faute directe', provoquee: 'Faute provoquée' };
 export const activeJob = (video, kind) => video.jobs.find((j) => j.kind === kind && j.status !== 'fini');
 
+/** Un champ par joueur, enregistré dès qu'on en sort. */
+export function nameFields(video, done = () => {}) {
+  const inputs = video.players.map((name, i) => h('input', { type: 'text', value: name, maxlength: 40, 'aria-label': `Nom du joueur ${i + 1}`, onchange: attempt(async () => {
+    video.players = await api(`videos/${video.id}/noms`, { players: inputs.map((x) => x.value) });
+    toast('Noms enregistrés.');
+    done();
+  }) }));
+  return inputs;
+}
+
 /** Dernière analyse terminée, et jusqu'où elle va. `left` : secondes de vidéo après elle. */
 export function analysis(video) {
   const result = video.jobs.find((j) => j.kind === 'analyse' && j.status === 'fini')?.result;
@@ -81,7 +91,7 @@ export function analysis(video) {
 /** « Chercher les x points suivants » : ils arrivent dans la liste un par un. Rien s'il ne reste plus de vidéo. */
 export function nextPoints(video, { refresh, main = true }) {
   const ALL = 1000, done = analysis(video), running = ['attente', 'en cours'].includes(activeJob(video, 'analyse')?.status);
-  if (!done || (done.left < 1 && !running)) return null;
+  if (!done || video.by_hand || (done.left < 1 && !running)) return null;
   const { result } = done, found = video.points.propose + video.points.valide;
   const box = h('div', { class: 'stack', style: { gap: '8px' } });
   const say = (...text) => h('p', { class: 'muted small' }, ...text);

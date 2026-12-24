@@ -588,7 +588,7 @@ def test_data_of_an_older_copy_is_found(tmp_path, monkeypatch):
 
 def test_older_database_and_calibration_still_work(tmp_path, monkeypatch, clip):
     monkeypatch.setattr(store, "DATA", tmp_path)
-    recent = ("match_start", "margin_", "learned", "cut_from", "frames_by", "forced_by", "ahead")
+    recent = ("match_start", "margin_", "learned", "cut_from", "frames_by", "forced_by", "ahead", "by_hand")
     old = "\n".join(x for x in store.SCHEMA.splitlines() if not any(name in x for name in recent))
     points = {n: list(SMALL.project([(x, y, 0)])[0]) for n, (x, y) in EXACT.items()}
     saved = json.dumps({"points": {**points, "coin_pg": [40, 280]}})  # repère qui n'existe plus
@@ -600,6 +600,79 @@ def test_older_database_and_calibration_still_work(tmp_path, monkeypatch, clip):
     with TestClient(app, base_url="http://127.0.0.1:8765") as c:
         assert [v["match_start"] for v in c.get("/api/videos").json()] == [0, 0]
         assert c.get("/api/videos/2/terrain/precedent").json()["points"].keys() == EXACT.keys()
+
+
+def test_a_match_can_be_cut_by_hand_without_analysis(client, clip):
+    video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
+    url = f"/api/videos/{video_id}"
+
+    def do(action, status=200, **body):
+        answer = client.post(f"{url}/points/{action}", json=body)
+        assert answer.status_code == status, answer.text
+        return answer.json()
+
+    spans = lambda data: [(p["start"], p["end"]) for p in data["points"]]
+    assert client.post(f"{url}/main", json={"on": True}).json()["by_hand"] == 1
+    one = do("cut", start=2, end=5, outcome="directe")
+    assert spans(one) == [(1, 6)] and one["points"][0]["status"] == "valide"
+    do("set", id=one["show"], player=2)
+    # Le suivant est tout proche : la marge s'arrête au point d'avant, et à la fin de la vidéo.
+    two = do("cut", start=6.5, end=11.8, player=3, outcome="gagnant")
+    assert spans(two) == [(1, 6), (6, pytest.approx(12, abs=0.2))]
+    # Refait : il remplace l'ancien et garde ce qu'on en a dit.
+    again = do("cut", start=2.4, end=4.5)
+    assert spans(again)[0] == (1.4, 5.5) and again["show"] == one["show"] and len(again["points"]) == 2
+    assert (again["points"][0]["player"], again["points"][0]["outcome"]) == (2, "directe")
+    assert spans(do("undo")) == spans(two)
+    do("cut", 400, start=3, end=3.1)
+    do("cut", 400, start=7, end=9, player=7)
+
+    stats = client.get(f"{url}/stats").json()
+    assert stats["points"] == 2 and stats["teams"] == [0, 2]
+    client.post(f"{url}/export", json={"quoi": "match"})
+    assert wait(client, video_id)[0]["result"]["clips"] == 2
+    assert client.get(f"{url}/points.csv").status_code == 200
+    assert client.get(f"{url}/points").json()["quality"] is None  # rien d'automatique à mesurer
+
+
+def test_cutting_by_hand_takes_over_from_the_automatic_cut(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    first, *others = client.get(f"{url}/points").json()["points"]
+    client.post(f"{url}/points/validate", json={"id": first["id"]})
+    with store.db() as c:  # une recherche en route s'arrête, une analyse demandée reste
+        c.execute("DELETE FROM jobs")
+        c.execute("UPDATE videos SET ahead = 5")
+        for params in ({"points": 5}, {"entier": True}):
+            c.execute("INSERT INTO jobs (video_id, kind, params, status) VALUES (?, 'analyse', ?, 'pause')", [video_id, json.dumps(params)])
+
+    def listed():
+        return [p["id"] for p in client.get(f"{url}/points").json()["points"]]
+
+    video = client.post(f"{url}/main", json={"on": True}).json()
+    assert video["ahead"] == 0 and [j["params"] for j in video["jobs"]] == [{"entier": True}]
+    assert listed() == [first["id"]]
+    # Rien ne les ramène : ni une annulation, ni un nouveau début de match, ni la fin d'une analyse.
+    client.post(f"{url}/points/undo", json={})
+    assert listed() == []
+    client.post(f"{url}/debut", json={"t": 1})
+    assert listed() == []
+    second = others[0]
+    cut = client.post(f"{url}/points/cut", json={"start": second["start"] + 1.5, "end": second["end"] - 2}).json()
+    assert listed() == [cut["show"]] and cut["quality"]["trouves"] == 1  # et la découpe automatique se mesure dessus
+    assert client.post(f"{url}/analyse", json={"points": 5}).status_code == 400
+    # Au-delà de ce qui a été analysé, un point découpé à la main n'est pas un point manqué.
+    with store.db() as c:
+        c.execute("UPDATE videos SET info = json_set(info, '$.duration', 300.0)")
+    far = client.post(f"{url}/points/cut", json={"start": 200, "end": 210}).json()
+    assert len(listed()) == 2 and far["quality"] == cut["quality"]
+    client.post(f"{url}/points/undo", json={})
+
+    # Retour en arrière : les autres points sont proposés à nouveau, celui fait à la main reste.
+    client.post(f"{url}/main", json={"on": False})
+    back = client.get(f"{url}/points").json()["points"]
+    assert len(back) == len(others) + 1
+    assert [p["id"] for p in back if p["status"] == "valide"] == [cut["show"]]
 
 
 def test_flip_applies_from_here_on(client, clip):

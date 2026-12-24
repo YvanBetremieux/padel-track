@@ -82,6 +82,14 @@ kbd { font: 600 12px/1 system-ui; color: var(--muted); border: 1px solid var(--l
 .edges { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 8px 0 0; }
 .edges[hidden] { display: none; }
 .review { display: grid; grid-template-columns: 290px minmax(0, 1fr) 250px; gap: 20px; align-items: start; }
+.review.hand { grid-template-columns: 290px minmax(0, 1fr); }
+.hand .title { margin-bottom: 10px; min-height: 28px; }
+.hand .player { outline: 3px solid transparent; } .hand .player.live { outline-color: var(--ball); }
+.hand .controls label { gap: 6px; }
+.hand .timeline { margin-bottom: 14px; }
+.hand .person { gap: 0; }
+button.big { font-size: 17px; padding: 11px 20px; min-width: 268px; justify-content: space-between; }
+.list[hidden], .panel[hidden] { display: none; }
 .list { max-height: max(260px, calc(100vh - 440px)); overflow: auto; padding: 0; }
 .list button { display: grid; align-items: center; grid-template-columns: 26px 58px 1fr 12px; gap: 8px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 8px 12px; }
 .list button[aria-current] { background: var(--raised); box-shadow: inset 3px 0 var(--ball); }
@@ -118,7 +126,7 @@ td:first-child { font-weight: 600; white-space: nowrap; } td:first-child::before
 .scroll { overflow-x: auto; }
 
 @media (max-width: 1150px) {
-  .split, .review { grid-template-columns: minmax(0, 1fr); }
+  .split, .review, .review.hand { grid-template-columns: minmax(0, 1fr); }
   .review > :nth-child(2) { order: -1; }
   .list { max-height: 300px; }
 }

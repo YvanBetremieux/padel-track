@@ -19,6 +19,9 @@ FIELDS = (
 )  # fmt: skip
 
 
+HAND = 1.0, 1.0  # secondes gardées autour d'un point découpé à la main
+
+
 class BadEdit(ValueError):
     """Action impossible, avec un message à montrer tel quel."""
 
@@ -75,6 +78,8 @@ def get_activity(c: sqlite3.Connection, video_id: int, tracks: Tracks) -> Activi
 
 def around(video: dict, sound: bool) -> tuple[float, float]:
     """Marges choisies pour ce match, ou celles d'office."""
+    if video["by_hand"]:
+        return HAND
     before, after = margins(sound)
     return (
         before if video["margin_before"] is None else video["margin_before"],
@@ -140,10 +145,15 @@ def segment(c: sqlite3.Connection, video_id: int, sensitivity: float) -> None:
     past = (quality(c, video_id) or {"jusqua": 0})["jusqua"]
     c.execute("DELETE FROM proposals WHERE video_id = ? AND start >= ?", [video_id, past])
     c.executemany("INSERT INTO proposals VALUES (?, ?, ?)", [(video_id, a, b) for a, b in found if a >= past])
-    c.execute("DELETE FROM points WHERE video_id = ? AND status = 'propose' AND manual = 0", [video_id])
-    for a, b in unknown(c, video_id, found):
+    withdraw(c, video_id)
+    for a, b in [] if video["by_hand"] else unknown(c, video_id, found):
         _save(c, video_id, {"start": a, "end": b})
     _identify(c, video_id, keep_teams=False)
+
+
+def withdraw(c: sqlite3.Connection, video_id: int) -> None:
+    """Retire les points de la découpe automatique que personne n'a vérifiés ni retouchés."""
+    c.execute("DELETE FROM points WHERE video_id = ? AND status = 'propose' AND manual = 0", [video_id])
 
 
 def publish(c: sqlite3.Connection, video_id: int, spans: list, tracks: Tracks, room: int, cut_from: int) -> list:
@@ -184,11 +194,13 @@ def proposed(c: sqlite3.Connection, video_id: int) -> float:
 def unknown(c: sqlite3.Connection, video_id: int, spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
     """Intervalles qui ne recouvrent aucun point validé, supprimé ou retouché à la main."""
     kept = [p for p in load(c, video_id) if p["manual"] or p["status"] != "propose"]
-    return [
-        (a, b)
-        for a, b in spans
-        if not any(min(b, p["end"]) - max(a, p["start"]) > 0.4 * min(b - a, p["end"] - p["start"]) for p in kept)
-    ]
+    return [(a, b) for a, b in spans if not any(same(p, a, b) for p in kept)]
+
+
+def same(point: dict, start: float, end: float) -> bool:
+    """Ce point et cet intervalle montrent-ils le même échange, plutôt que deux voisins dont les marges se touchent ?"""
+    common = min(end, point["end"]) - max(start, point["start"])
+    return common > 0.4 * min(end - start, point["end"] - point["start"])
 
 
 def remember(c: sqlite3.Connection, video_id: int) -> None:
@@ -210,6 +222,9 @@ def undo(c: sqlite3.Connection, video_id: int) -> int | None:
     c.execute("DELETE FROM points WHERE video_id = ?", [video_id])
     for point in restored:
         _save(c, video_id, point)
+    if get_video(c, video_id)["by_hand"]:
+        withdraw(c, video_id)
+        restored = load(c, video_id)
     c.execute("DELETE FROM undo WHERE id = ?", [last["id"]])
     return next((p["id"] for p in restored if p not in before and p["status"] != "supprime"), None)
 
@@ -235,6 +250,8 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
         new = c.execute("SELECT max(id) FROM points WHERE video_id = ?", [video_id]).fetchone()[0]
         _identify(c, video_id, keep_teams=True)
         return new
+    if action == "cut":
+        return _cut(c, video_id, points, body)
 
     index = next((i for i, p in enumerate(points) if p["id"] == body.get("id")), None)
     if index is None:
@@ -249,8 +266,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
             if key in body:
                 point[key] = body[key]
         point["manual"] = 1  # une nouvelle découpe ne doit pas effacer cette correction
-        if point["player"] not in (None, 1, 2, 3, 4) or point["outcome"] not in (None, *OUTCOMES):
-            raise BadEdit("Joueur ou issue inconnus.")
+        _known(point)
         if point["forced_by"] is not None and not (
             point["outcome"] == "provoquee" and point["player"] and point["forced_by"] in opponents(point["player"])
         ):
@@ -304,6 +320,49 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
     return target
 
 
+def _known(point: dict) -> None:
+    if point["player"] not in (None, 1, 2, 3, 4) or point["outcome"] not in (None, *OUTCOMES):
+        raise BadEdit("Joueur ou issue inconnus.")
+
+
+def _cut(c: sqlite3.Connection, video_id: int, points: list[dict], body: dict) -> int:
+    """Point découpé à la main, du service à la balle morte, donc validé.
+
+    Refait par-dessus un autre, il le remplace et garde qui l'a joué.
+    """
+    video = get_video(c, video_id)
+    if body["end"] <= video["match_start"]:
+        raise BadEdit("Cet instant est avant le début du match.")
+    if body["end"] - body["start"] < 0.3:
+        raise BadEdit("Ce point est trop court.")
+    start = max(body["start"] - HAND[0], video["match_start"])
+    end = min(body["end"] + HAND[1], video["info"]["duration"])
+    old = [p for p in points if same(p, start, end)]
+    # Ses marges s'arrêtent aux points voisins.
+    for p in points:
+        if p not in old and p["start"] < end and p["end"] > start:
+            start, end = (p["end"], end) if p["start"] < start else (start, p["start"])
+    if end - start < 1:
+        raise BadEdit("Il y a déjà un point ici.")
+    known = old[0] if len(old) == 1 else {}
+    before = [p for p in points if p["end"] <= start] or points[:1]
+    point = {
+        "id": known.get("id"), "start": round(start, 2), "end": round(end, 2), "status": "valide", "manual": 1,
+        "near_team": before[-1]["near_team"] if before else 1,
+        **{key: body.get(key, known.get(key)) for key in ("player", "outcome")},
+    }  # fmt: skip
+    _known(point)
+    if all(point[key] == known.get(key) for key in ("player", "outcome")):
+        point["forced_by"] = known.get("forced_by")
+    remember(c, video_id)
+    for p in old:
+        c.execute("DELETE FROM points WHERE id = ?", [p["id"]])
+    _save(c, video_id, point)
+    new = point["id"] or c.execute("SELECT max(id) FROM points WHERE video_id = ?", [video_id]).fetchone()[0]
+    _identify(c, video_id, keep_teams=True)
+    return new
+
+
 def _left_out(c: sqlite3.Connection, video_id: int, point: dict, start: float, end: float) -> list[dict]:
     """L'autre point de l'extrait, quand « Fin ici » ou « Début ici » vient de l'en retirer, sans la pause entre les deux."""
     if (point["start"], point["end"]) == (start, end) or (tracks := get_tracks(video_id)) is None:
@@ -344,8 +403,15 @@ def opponents(player: int) -> tuple[int, int]:
 
 
 def quality(c: sqlite3.Connection, video_id: int) -> dict | None:
-    """Mesure la découpe automatique sur la partie déjà vérifiée, du début au premier point non traité."""
-    rows = played(c, video_id)
+    """Mesure la découpe automatique sur la partie déjà vérifiée, du début au premier point non traité.
+
+    Ce qui n'a pas été analysé ne compte pas : personne n'y a cherché de points.
+    """
+    tracks = get_tracks(video_id)
+    if tracks is None:
+        return None
+    seen = float(tracks.t[0]), float(tracks.t[-1])
+    rows = [p for p in played(c, video_id) if p["end"] > seen[0] and p["start"] < seen[1]]
     checked = []
     for p in rows:
         if p["status"] == "propose":

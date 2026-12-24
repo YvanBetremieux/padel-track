@@ -13,7 +13,11 @@ export function courtView(root, video, { go }) {
   const loupe = h('div', { class: 'loupe' });
   const stage = h('div', { class: 'court' }, svg, loupe);
   const side = h('div', { class: 'panel stack' });
-  root.append(h('div', { class: 'split' }, stage, side));
+  const cut = h('button', { disabled: !video.ready, onclick: () => go(video.id, 'decoupe') }, 'Découper moi-même');
+  root.append(h('div', { class: 'split' }, stage, h('div', { class: 'stack' },
+    !video.calibration && h('div', { class: 'panel stack' }, h('h3', {}, 'Sans terrain ni analyse'),
+      h('p', { class: 'muted small' }, 'Tu peux aussi regarder le match et marquer toi-même le début et la fin de chaque point, dès que la vidéo est prête.'), h('div', {}, cut)),
+    side)));
 
   const pixel = (e) => { const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()); return [p.x, p.y]; };
   const exact = () => Object.keys(placed).filter((id) => marks[id].y !== null).length; // les bords ne comptent pas dans le minimum
@@ -123,5 +127,5 @@ export function courtView(root, video, { go }) {
     target = next();
     changed();
   })();
-  return {};
+  return { update: () => (cut.disabled = !video.ready) };
 }

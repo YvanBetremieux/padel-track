@@ -1,5 +1,5 @@
 // Étape 2 : essai sur 1 minute (vitesse et qualité), puis match entier.
-import { activeJob, analysis, api, attempt, clock, COLORS, fill, h, long, nextPoints, number, toast } from './base.js';
+import { activeJob, analysis, api, attempt, clock, COLORS, fill, h, long, nameFields, nextPoints, number, toast } from './base.js';
 import { controls, matchStart, Player } from './player.js';
 
 export function analyseView(root, video, { refresh, go }) {
@@ -63,14 +63,10 @@ export function analyseView(root, video, { refresh, go }) {
 
   function people() {
     if (!video.analysed || !(video.points.propose + video.points.valide)) return fill(below);
-    const inputs = video.players.map((name, i) => h('input', { type: 'text', value: name, maxlength: 40, 'aria-label': `Nom du joueur ${i + 1}`, onchange: attempt(async () => {
-      video.players = await api(`videos/${video.id}/noms`, { players: inputs.map((x) => x.value) });
-      toast('Noms enregistrés.');
-    }) }));
     fill(below, h('div', { class: 'panel stack' },
       h('h2', {}, 'Qui est qui ?'),
       h('p', { class: 'muted' }, 'Joueurs 1 et 2 : l’équipe côté caméra au premier point. Joueurs 3 et 4 : l’équipe d’en face.'),
-      h('div', { class: 'people' }, inputs.map((input, i) => h('div', { class: 'person', style: { '--c': COLORS[i + 1] } },
+      h('div', { class: 'people' }, nameFields(video).map((input, i) => h('div', { class: 'person', style: { '--c': COLORS[i + 1] } },
         h('img', { src: `/api/videos/${video.id}/portrait/${i + 1}.jpg?${Date.now()}`, alt: `Joueur ${i + 1}`, onerror: (e) => (e.target.style.visibility = 'hidden') }), input)))));
   }
 

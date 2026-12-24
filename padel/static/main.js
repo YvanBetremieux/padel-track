@@ -2,14 +2,16 @@
 import { $, api, attempt, clock, fill, h, toast } from './base.js';
 import { analyseView } from './analyse.js';
 import { courtView } from './court.js';
+import { handView } from './hand.js';
 import { pointsView } from './points.js';
 import { statsView } from './stats.js';
 
 const TABS = {
-  terrain: { name: '1. Terrain', view: courtView, open: () => true },
-  analyse: { name: '2. Analyse', view: analyseView, open: (v) => v.calibration },
-  points: { name: '3. Points', view: pointsView, open: (v) => v.analysed && v.ready },
-  stats: { name: '4. Stats et clips', view: statsView, open: (v) => v.analysed },
+  terrain: { name: 'Terrain', view: courtView, open: () => true },
+  analyse: { name: 'Analyse', view: analyseView, open: (v) => v.calibration },
+  points: { name: 'Points', view: pointsView, open: (v) => v.ready && (v.analysed || v.points.valide > 0) },
+  decoupe: { name: 'Découper moi-même', view: handView, open: (v) => v.ready },
+  stats: { name: 'Stats et clips', view: statsView, open: (v) => v.analysed || v.points.valide > 0 },
 };
 const JOBS = { import: 'Préparation de la vidéo', analyse: 'Analyse', export: 'Export' };
 
@@ -40,7 +42,7 @@ async function render() {
   if (!target) return library();
   let video;
   try { video = await api(`videos/${target.id}`); } catch (error) { toast(error.message, true); return go(); }
-  const tab = TABS[target.tab]?.open(video) ? target.tab : video.analysed && video.ready ? 'points' : video.calibration ? 'analyse' : 'terrain';
+  const tab = TABS[target.tab]?.open(video) ? target.tab : video.by_hand && video.ready ? 'decoupe' : video.analysed && video.ready ? 'points' : video.calibration ? 'analyse' : 'terrain';
   localStorage.setItem('match', video.id);
   header(video, tab);
   tasks([video]);
@@ -107,7 +109,7 @@ async function library(quiet = false) {
   const videos = await api('videos').catch((error) => { if (!quiet) toast(error.message, true); return null; });
   if (!videos || route()) return;
   tasks(videos);
-  const state = JSON.stringify(videos.map((v) => [v.id, v.ready, v.analysed, v.points, !!v.calibration]));
+  const state = JSON.stringify(videos.map((v) => [v.id, v.ready, v.analysed, v.points, !!v.calibration, v.by_hand]));
   if (quiet && $('#view').dataset.state === state) return;
   $('#view').dataset.state = state;
   header();
@@ -133,7 +135,7 @@ async function library(quiet = false) {
       h('div', { class: 'grow stack', style: { gap: '4px' } },
         h('button', { class: 'open', onclick: () => go(v.id, 'suite') }, v.name),
         h('span', { class: 'muted small' }, `${clock(v.info.duration)}, ${v.info.width}×${v.info.height}, ${v.info.has_audio ? 'avec son' : 'sans son'}`),
-        h('span', { class: 'small' }, !v.calibration ? 'Terrain à repérer' : !v.analysed ? 'À analyser'
+        h('span', { class: 'small' }, v.by_hand ? `${v.points.valide} points découpés à la main` : !v.calibration ? 'Terrain à repérer' : !v.analysed ? 'À analyser'
           : `${v.points.valide} points validés, ${v.points.propose} à vérifier`)),
       h('button', { onclick: attempt(async () => {
         if (!confirm(`Oublier « ${v.name} » et tous ses résultats ? Le fichier vidéo d'origine n'est pas supprimé.`)) return;

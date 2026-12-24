@@ -224,6 +224,21 @@ export function clipBar(player) {
   return { el, show };
 }
 
+/** Tout le match en une barre : ses points, et la position de lecture. `pick` reçoit l'instant cliqué. */
+export function matchLine(player, pick) {
+  const { video } = player, part = (t) => `${(100 * t) / video.info.duration}%`, cursor = h('b');
+  const el = h('div', { class: 'timeline', role: 'group', 'aria-label': 'Points du match', onclick: (e) => {
+    const box = el.getBoundingClientRect();
+    pick(((e.clientX - box.left) / box.width) * video.info.duration);
+  } });
+  const previous = player.onTime;
+  player.onTime = (t) => { previous(t); cursor.style.left = part(t); };
+  const draw = (points, current) => fill(el, cursor,
+    h('i', { class: 'before', title: 'Avant le début du match', style: { left: 0, width: part(video.match_start) } }),
+    points.map((p) => h('i', { class: `${p.status === 'valide' ? 'ok' : ''} ${p === current ? 'on' : ''}`, style: { left: part(p.start), width: part(p.end - p.start) } })));
+  return { el, draw };
+}
+
 /** Barre de lecture : pause, temps, vitesse, repères. */
 export function controls(player, { bar = true, extra = [] } = {}) {
   const { info } = player.video;
