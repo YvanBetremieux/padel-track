@@ -86,6 +86,10 @@ export class Player {
     const [x1, y1, x2, y2] = video.content;
     const scale = Math.min(w / (x2 - x1), hgt / (y2 - y1)); // la vidéo est centrée dans son cadre
     const dx = (w - (x2 - x1) * scale) / 2 - x1 * scale, dy = (hgt - (y2 - y1) * scale) / 2 - y1 * scale;
+    c.save(); // les lignes s'arrêtent au bord de l'image, pas du cadre
+    c.beginPath();
+    c.rect(x1 * scale + dx, y1 * scale + dy, (x2 - x1) * scale, (y2 - y1) * scale);
+    c.clip();
     c.lineWidth = 1.2 * ratio;
     c.strokeStyle = 'rgba(255,255,255,.55)';
     for (const line of Object.values(video.calibration?.lines ?? {})) {
@@ -93,6 +97,7 @@ export class Player {
       line.forEach(([x, y], i) => c[i ? 'lineTo' : 'moveTo'](x * scale + dx, y * scale + dy));
       c.stroke();
     }
+    c.restore();
     c.font = `600 ${13 * ratio}px system-ui`;
     c.textBaseline = 'bottom';
     for (const [n, { box }] of Object.entries(players)) {
