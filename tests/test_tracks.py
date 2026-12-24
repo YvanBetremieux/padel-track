@@ -69,6 +69,13 @@ def test_points_are_kept_whole_from_serve_to_dead_ball():
     assert np.mean(silent) > 0.3, silent
 
 
+def test_the_slider_separates_or_keeps_but_never_glues_everything():
+    match = Realistic(seed=25, duration=400)
+    found = activity(follow(detections(match)), None)
+    counts = [len(split_rallies(found, s)) for s in (-1, 0, 1)]
+    assert counts[2] > 0.6 * len(match.rallies), counts
+
+
 def test_margins_are_respected_and_points_never_overlap():
     match = Realistic(seed=24, duration=300)
     found = activity(follow(detections(match)), match.hits)

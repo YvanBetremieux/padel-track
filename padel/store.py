@@ -90,8 +90,11 @@ def adopt(old: Path) -> None:
             partial.rename(DATA / item.name)
 
 
+CUT = 2  # version de la découpe automatique, à augmenter quand elle change
+
+
 def setup() -> bool:
-    """Crée ou complète la base. Rend True si elle date d'avant la découpe en points entiers."""
+    """Crée ou complète la base. Rend True si ses points viennent d'une découpe plus ancienne."""
     with db() as c:
         c.execute("PRAGMA journal_mode = WAL")
         c.executescript(SCHEMA)
@@ -99,7 +102,9 @@ def setup() -> bool:
         for column, kind in [("match_start", "REAL NOT NULL DEFAULT 0"), ("margin_before", "REAL"), ("margin_after", "REAL")]:
             if column not in known:
                 c.execute(f"ALTER TABLE videos ADD COLUMN {column} {kind}")
-        return "margin_after" not in known
+        old = c.execute("PRAGMA user_version").fetchone()[0] < CUT
+        c.execute(f"PRAGMA user_version = {CUT}")
+        return old
 
 
 def folder(video_id: int) -> Path:

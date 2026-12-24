@@ -163,8 +163,69 @@ export function matchStart(player, { key, hint, at = () => player.time, done }) 
   return { el: row, here };
 }
 
+/** Barre du point ouvert : elle ne couvre que lui, sur toute la largeur. On y glisse pour se placer. */
+export function clipBar(player) {
+  const shape = h('svg', { viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' }), cursor = h('b');
+  const el = h('div', { class: 'clip', role: 'slider', tabindex: 0, 'aria-label': 'Position dans le point', hidden: true,
+    title: 'Glisse pour te placer. La courbe est la vitesse des joueurs, les traits sont les frappes.' }, shape, cursor);
+  let clip = null, wanted = null, dragging = false, resume = false;
+
+  const aim = (e) => {
+    const box = el.getBoundingClientRect(), r = Math.min(Math.max(0, (e.clientX - box.left) / box.width), 1);
+    wanted = Math.min(clip.start + r * (clip.end - clip.start), clip.end - 0.05);
+  };
+  const release = () => {
+    if (!dragging) return;
+    dragging = false;
+    if (resume) player.play();
+  };
+  el.addEventListener('pointerdown', (e) => {
+    if (!clip || e.button) return;
+    el.setPointerCapture(e.pointerId);
+    dragging = true;
+    resume = !player.media.paused;
+    player.media.pause();
+    player.range = { ...clip, loop: true };
+    aim(e);
+  });
+  el.addEventListener('pointermove', (e) => { if (dragging) aim(e); });
+  el.addEventListener('pointerup', release);
+  el.addEventListener('pointercancel', release);
+
+  const previous = player.onTime;
+  player.onTime = (t) => {
+    previous(t);
+    if (!clip) return;
+    const at = wanted ?? t;
+    // Une image à la fois : sinon, en glissant vite, le lecteur ne montrerait plus rien.
+    if (wanted !== null && !player.media.seeking) { player.seek(wanted); wanted = null; }
+    cursor.hidden = at < clip.start - 0.1 || at > clip.end + 0.1;
+    cursor.style.left = `${(100 * (at - clip.start)) / (clip.end - clip.start)}%`;
+    el.setAttribute('aria-valuenow', at.toFixed(1));
+    el.setAttribute('aria-valuetext', clock(at, true));
+  };
+
+  function show(point, rhythm) {
+    if (point?.start !== clip?.start || point?.end !== clip?.end) { wanted = null; dragging = false; }
+    clip = point ? { start: point.start, end: point.end } : null;
+    el.hidden = !clip;
+    if (!clip) return;
+    el.setAttribute('aria-valuemin', clip.start);
+    el.setAttribute('aria-valuemax', clip.end);
+    const x = (t) => ((1000 * (t - clip.start)) / (clip.end - clip.start)).toFixed(1);
+    const { start = 0, step = 1, pace = [], hits = [] } = rhythm ?? {};
+    const first = Math.max(0, Math.floor((clip.start - start) / step)), last = Math.min(pace.length - 1, Math.ceil((clip.end - start) / step));
+    let curve = '';
+    for (let i = first; i <= last; i++) curve += `L${x(start + i * step)} ${(100 - 32 * Math.min(pace[i], 3)).toFixed(1)}`;
+    fill(shape,
+      curve && h('path', { class: 'pace', d: `M${x(start + first * step)} 100${curve}L${x(start + last * step)} 100Z` }),
+      h('path', { class: 'hits', 'vector-effect': 'non-scaling-stroke', d: hits.filter((t) => t >= clip.start && t <= clip.end).map((t) => `M${x(t)} 0V26`).join('') }));
+  }
+  return { el, show };
+}
+
 /** Barre de lecture : pause, temps, vitesse, repères. */
-export function controls(player, { bar = true } = {}) {
+export function controls(player, { bar = true, extra = [] } = {}) {
   const { info } = player.video;
   const label = h('span', { class: 'muted' });
   const slider = h('input', { type: 'range', min: 0, max: info.duration, step: 0.1, 'aria-label': 'Position dans la vidéo',
@@ -179,7 +240,7 @@ export function controls(player, { bar = true } = {}) {
     if (button.textContent !== icon) button.textContent = icon;
     if (bar && document.activeElement !== slider) slider.value = t;
   };
-  return h('div', { class: 'controls' }, button, label, bar ? slider : h('span', { class: 'grow' }),
+  return h('div', { class: 'controls' }, button, label, extra, bar ? slider : h('span', { class: 'grow' }),
     h('select', { 'aria-label': 'Vitesse', onchange: (e) => (player.media.playbackRate = +e.target.value) },
       [0.25, 0.5, 1, 1.5, 2].map((v) => h('option', { value: v, selected: v === 1 }, `${String(v).replace('.', ',')}×`))),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => (player.overlay = e.target.checked) }), 'Repères'));

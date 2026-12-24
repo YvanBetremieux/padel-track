@@ -66,15 +66,19 @@ kbd { font: 600 12px/1 system-ui; color: var(--muted); border: 1px solid var(--l
 
 /* Lecteur */
 .player { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
-.player video { display: block; width: 100%; max-height: calc(100vh - 330px); object-fit: contain; }
+.player video { display: block; width: 100%; max-height: calc(100vh - 390px); object-fit: contain; }
 .player canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .radar { display: block; width: 100%; max-width: 170px; margin: 0 auto; }
-.controls { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
+.controls { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
 .controls input[type=range] { flex: 1; }
 .start { padding: 4px 0; }
-.timeline + .start { padding-top: 12px; }
+.timeline + .start { padding: 8px 0 0; }
 
 /* Points */
+.clip { position: relative; height: 54px; margin-top: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; cursor: ew-resize; touch-action: none; user-select: none; }
+.clip svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.clip .pace { fill: #4b6a92; } .clip .hits { stroke: var(--text); stroke-width: 1.5; fill: none; }
+.clip b { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1.5px; background: var(--ball); pointer-events: none; }
 .review { display: grid; grid-template-columns: 290px minmax(0, 1fr) 250px; gap: 20px; align-items: start; }
 .list { max-height: calc(100vh - 250px); overflow: auto; padding: 0; }
 .list button { display: grid; grid-template-columns: 34px 62px 1fr 12px; gap: 8px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 8px 12px; }
@@ -82,14 +86,14 @@ kbd { font: 600 12px/1 system-ui; color: var(--muted); border: 1px solid var(--l
 .list .tag { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 9px; height: 9px; border-radius: 50%; align-self: center; border: 1.5px solid var(--muted); }
 .dot.ok { background: var(--ball); border-color: var(--ball); }
-.timeline { position: relative; height: 30px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; overflow: hidden; }
-.timeline i { position: absolute; top: 5px; bottom: 5px; min-width: 2px; border-radius: 2px; background: #4b6a92; }
+.timeline { position: relative; height: 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; overflow: hidden; }
+.timeline i { position: absolute; top: 4px; bottom: 4px; min-width: 2px; border-radius: 2px; background: #4b6a92; }
 .timeline i.ok { background: var(--ball); } .timeline i.on { top: 0; bottom: 0; outline: 2px solid #fff; z-index: 1; }
 .timeline i.before { top: 0; bottom: 0; min-width: 0; border-radius: 0; pointer-events: none; background: repeating-linear-gradient(135deg, #2b343f 0 5px, transparent 5px 10px); }
 .timeline b { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--bad); z-index: 2; }
 .choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .choices.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.choices button { justify-content: space-between; min-height: 44px; }
+.choices button { justify-content: space-between; min-height: 40px; }
 .choices button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .choices button[aria-pressed=true] { border-color: var(--c, var(--ball)); box-shadow: inset 0 0 0 1px var(--c, var(--ball)); background: #28313c; }
 .choices .who { color: var(--c); font-weight: 600; }

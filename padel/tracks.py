@@ -151,7 +151,7 @@ def cores(a: Activity, sensitivity: float = 0) -> list[tuple[int, int]]:
     if len(a.score) < 3 * RATE or np.ptp(a.score) < 1e-6:
         return []
     low = np.percentile(a.score, 10)
-    threshold = low + 0.42 * (_otsu(a.score) - low) - 0.35 * sensitivity
+    threshold = low + (0.42 - 0.22 * sensitivity) * (_otsu(a.score) - low)
     active = a.score > threshold - 0.08
     if a.sound:
         # Personne n'échange aussi longtemps sans frapper : on marche, on court après une balle, on change de côté.
@@ -202,7 +202,7 @@ def split_rallies(
 ) -> list[tuple[float, float]]:
     """Découpe en points, de l'engagement à la balle morte.
 
-    `sensitivity` va de -1 (peu de points, sûrs) à 1 (beaucoup, quitte à en jeter).
+    `sensitivity` va de -1 (sépare plus, quitte à couper ou manquer) à 1 (garde plus, quitte à coller deux points).
     """
     usual = margins(a.sound)
     before, after = usual[0] if before is None else before, usual[1] if after is None else after

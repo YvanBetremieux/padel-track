@@ -246,6 +246,17 @@ def test_download_is_only_announced_when_the_model_is_missing(tmp_path, monkeypa
     assert downloaded("nano") and not downloaded("small")
 
 
+def test_rhythm_shows_the_pause_between_two_points(client, clip):
+    video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
+    assert client.get(f"/api/videos/{video_id}/rythme").json()["pace"] == []
+    video_id = analysed(client, clip)
+    rhythm = client.get(f"/api/videos/{video_id}/rythme").json()
+    pace, t = np.array(rhythm["pace"]), rhythm["start"] + rhythm["step"] * np.arange(len(rhythm["pace"]))
+    (_, end), (start, _) = MATCH.rallies[:2]
+    playing = np.any([(t > a) & (t < b) for a, b in MATCH.rallies], axis=0)
+    assert pace[playing].mean() > 1.5 * pace[(t > end + 2) & (t < start - 1)].mean()
+
+
 def test_margins_can_be_chosen(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"

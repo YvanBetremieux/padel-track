@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from padel import points as pts
 from padel.court import EXACT, LANDMARKS, MIN_POINTS, fit, suspect
 from padel.store import add_job, db, folder, get_video, setup
-from padel.tracks import players_of
+from padel.tracks import RATE, players_of
 from padel.video import content_box, frame_at, inspect
 
 STATIC = Path(__file__).parent / "static"
@@ -392,6 +392,23 @@ def positions(video_id: int, start: float, end: float):
             for s in range(4) if np.isfinite(tracks.box[i, s, 0])
         }})  # fmt: skip
     return out
+
+
+@app.get("/api/videos/{video_id}/rythme")
+def rhythm(video_id: int):
+    """Vitesse moyenne des joueurs et frappes : de quoi voir une pause à l'intérieur d'un point."""
+    with db() as c:
+        find(c, video_id)
+        tracks = pts.get_tracks(video_id)
+        a = pts.get_activity(c, video_id, tracks) if tracks is not None else None
+    if a is None or not len(a.grid):
+        return {"start": 0, "step": 1 / RATE, "pace": [], "hits": []}
+    return {
+        "start": round(float(a.grid[0]), 3),
+        "step": 1 / RATE,
+        "pace": a.pace.round(2).tolist(),
+        "hits": a.hits.round(2).tolist() if a.sound else [],
+    }
 
 
 # --- Points, joueurs, stats -------------------------------------------------------------------------
