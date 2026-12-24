@@ -1,5 +1,5 @@
 // Étape 3 : valider les points au clavier.
-import { activeJob, analysis, api, attempt, clock, COLORS, fill, h, number, OUTCOMES, toast } from './base.js';
+import { api, attempt, clock, COLORS, fill, h, nextPoints, number, OUTCOMES, toast } from './base.js';
 import { clipBar, controls, matchStart, Player } from './player.js';
 
 const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee' };
@@ -39,23 +39,13 @@ export function pointsView(root, video, { refresh }) {
       h('p', { class: 'muted small' }, margins.sound ? 'Le son des frappes aide à trouver le début et la fin.' : 'Pas de son exploitable : la fin des points est moins sûre. Augmente la marge si des points sont coupés.'));
   }
   const lessons = h('div', { class: 'panel stack' });
-  let waiting = null;
-  /** Pas assez de points dans ce qui est analysé : propose de continuer, sur une durée tirée de leur rythme. */
-  function longer(left) {
-    const done = analysis(video), lacking = left - points.filter((p) => p.status === 'propose').length;
-    if (!done || done.left < 1 || lacking <= 0) return null;
-    if (['attente', 'en cours'].includes(activeJob(video, 'analyse')?.status)) return h('p', { class: 'small' }, 'Analyse en cours, les nouveaux points arrivent à la fin.');
-    const pace = Math.max(points.length, 1) / ((done.result.fin - done.result.debut) / 60);
-    const minutes = [2, 5, 10, 15, 20].find((n) => n * pace >= 1.15 * lacking) ?? 20;
-    return [
-      h('button', { class: 'main', onclick: attempt(async () => {
-        await api(`videos/${video.id}/analyse`, { more: 60 * minutes });
-        toast('L’analyse continue. Tes points validés restent.');
-        await refresh();
-      }) }, 60 * minutes < done.left ? `Analyser ${minutes} min de plus` : 'Analyser jusqu’à la fin'),
-      h('p', { class: 'muted small' }, `L’analyse s’arrête à ${clock(done.result.fin)}. Elle repart de là, sans rien refaire.`),
-    ];
+  const following = h('div', { class: 'panel' });
+  function drawFollowing() {
+    const next = nextPoints(video, { refresh, main: !points.some((p) => p.status === 'propose') });
+    following.hidden = !next;
+    fill(following, next);
   }
+  let waiting = null;
   const compared = (l) => [
     h('p', { class: 'muted small' }, `Corrections à faire sur tes ${l.points} points validés :`),
     h('div', { class: 'figures' }, [[l.before, 'sans apprentissage'], [l.after, 'avec']].map(([count, text]) => h('div', {}, h('b', {}, number(count)), h('span', { class: 'muted small' }, text)))),
@@ -69,7 +59,6 @@ export function pointsView(root, video, { refresh }) {
       left > 0 ? [
         h('div', { class: 'bar', role: 'progressbar', 'aria-label': 'Points vérifiés', 'aria-valuenow': l.checked, 'aria-valuemax': l.minimum }, h('i', { style: { width: `${(100 * l.checked) / l.minimum}%` } })),
         say(`Encore ${left} point${left > 1 ? 's' : ''} à valider, tous matchs confondus, et il apprendra de tes corrections. Vérifie-les à la suite, sans en sauter.`),
-        longer(left),
       ] : l.busy ? say(`Il apprend de tes ${l.checked} points validés…`)
         : !l.points ? say('Il apprendra de tes corrections au prochain point validé.')
         : l.before === null ? say(`Seulement ${l.points} de tes ${l.checked} points validés peuvent servir : il en faut ${l.minimum}, dans des matchs analysés.`)
@@ -88,7 +77,7 @@ export function pointsView(root, video, { refresh }) {
     if (l.busy) waiting = setTimeout(attempt(async () => { const data = await api(`videos/${video.id}/points`); if (!busy) accept(data); }), 1500);
   }
   root.append(h('div', { class: 'review' },
-    h('div', { class: 'stack' }, summary, list),
+    h('div', { class: 'stack' }, summary, list, following),
     h('div', {}, title, player.el, clip.el, edges, bar, line, begin.el, panel),
     h('div', { class: 'stack' },
       h('div', { class: 'panel' }, player.radar),
@@ -98,7 +87,7 @@ export function pointsView(root, video, { refresh }) {
       lessons)));
 
   const find = (id) => points.find((p) => p.id === id);
-  const accept = (data) => { ({ points, quality, can_undo: canUndo, sensitivity, margins, learning } = data); slider.value = sensitivity; drawMargins(); drawLearning(); draw(); };
+  const accept = (data) => { ({ points, quality, can_undo: canUndo, sensitivity, margins, learning } = data); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); draw(); };
 
   function open(point, play = true) {
     current = point?.id ?? null;
@@ -112,7 +101,7 @@ export function pointsView(root, video, { refresh }) {
     if (busy) return;
     busy = true;
     try {
-      const at = player.time, before = find(current);
+      const at = player.time, before = find(current), count = points.length;
       const data = await api(`videos/${video.id}/points/${action}`, body);
       if (['flip', 'swap', 'undo', 'split', 'merge', 'add'].includes(action)) player.forget();
       accept(data);
@@ -122,6 +111,7 @@ export function pointsView(root, video, { refresh }) {
       // Même point, mêmes bornes : ne pas relancer la lecture depuis le début.
       if (shown && shown.id === before?.id && shown.start === before.start && shown.end === before.end) return;
       open(shown);
+      if (action === 'set' && points.length > count) toast(`L’extrait contenait un autre point : je l’ai ajouté juste ${'end' in body ? 'après' : 'avant'}.`);
       if (action === 'split') toast('Coupé en deux. Voici le premier, le second suit dans la liste.');
       if (action === 'set' && shown) player.seek('end' in body ? Math.max(shown.start, shown.end - 1.5) : shown.start);
     } finally { busy = false; }
@@ -264,10 +254,32 @@ export function pointsView(root, video, { refresh }) {
   }
 
   const start = attempt(async (play = true) => { rhythm = await api(`videos/${video.id}/rythme`); accept(await api(`videos/${video.id}/points`)); open(points.find((p) => p.status === 'propose') ?? points[0], play); });
+  // Seulement quand une analyse démarre ou s'arrête : redessiner à chaque seconde fermerait le menu ouvert.
+  let before = null;
+  const changed = () => { const now = JSON.stringify([video.ahead, video.jobs.map((j) => [j.id, j.status])]), yes = now !== before; before = now; return yes; };
+  /** De nouveaux points sont là : ils s'ajoutent à la liste, sans déranger celui qu'on est en train de vérifier. */
+  let stale = false;
+  const arrive = attempt(async () => {
+    if (busy) return;
+    const waiting = !points.some((p) => p.status === 'propose'), count = points.length;
+    const [data, pace] = await Promise.all([api(`videos/${video.id}/points`), api(`videos/${video.id}/rythme`)]);
+    if (busy) return; // une correction est partie entre-temps : sa réponse est plus récente
+    stale = false;
+    rhythm = pace;
+    player.forget();
+    accept(data);
+    if (current ? !find(current) : !count) open(points.find((p) => p.status === 'propose') ?? points[0], false);
+    const fresh = points.length - count;
+    if (waiting && fresh > 0) toast(`${fresh} nouveau${fresh > 1 ? 'x' : ''} point${fresh > 1 ? 's' : ''} à valider.`);
+  });
   draw();
   start();
   return {
-    update: (_, finished) => { if (finished.includes('analyse')) { player.forget(); start(); } else drawLearning(); },
+    update: (_, finished) => {
+      if (changed()) drawFollowing();
+      stale ||= finished.includes('analyse') || video.points.propose + video.points.valide !== points.length;
+      if (stale) arrive();
+    },
     destroy: () => { clearTimeout(waiting); removeEventListener('keydown', keys); player.destroy(); },
   };
 }

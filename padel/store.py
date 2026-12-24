@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS videos (
     learned INTEGER NOT NULL DEFAULT 1,      -- utiliser ce que les corrections ont appris
     cut_from INTEGER NOT NULL DEFAULT 0,     -- nombre de points dont la découpe actuelle a appris
     frames_by TEXT,                          -- modèle qui a analysé les images gardées
+    ahead INTEGER NOT NULL DEFAULT 0,        -- points à garder d'avance pendant qu'on valide ; 0 : rien d'automatique
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -62,13 +63,16 @@ CREATE TABLE IF NOT EXISTS undo (
 
 
 @contextmanager
-def db() -> Iterator[sqlite3.Connection]:
+def db(alone: bool = False) -> Iterator[sqlite3.Connection]:
+    """`alone` : lire puis écrire sans qu'un autre processus change les points entre les deux."""
     DATA.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DATA / "padel.db", timeout=30)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     try:
         with connection:
+            if alone:
+                connection.execute("BEGIN IMMEDIATE")
             yield connection
     finally:
         connection.close()
@@ -110,6 +114,7 @@ def setup() -> bool:
             ("videos", "learned", "INTEGER NOT NULL DEFAULT 1"),
             ("videos", "cut_from", "INTEGER NOT NULL DEFAULT 0"),
             ("videos", "frames_by", "TEXT"),
+            ("videos", "ahead", "INTEGER NOT NULL DEFAULT 0"),
             ("points", "forced_by", "INTEGER"),
         ]:
             if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:

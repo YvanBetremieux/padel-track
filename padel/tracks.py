@@ -1,6 +1,7 @@
 """Suivi des 4 joueurs, découpe en points et identité, à partir des détections."""
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter, uniform_filter1d
@@ -25,7 +26,14 @@ class Tracks:
     conf: np.ndarray  # (n, 4)
 
     def save(self, path) -> None:
-        np.savez_compressed(path, **self.__dict__)
+        """Écrit à côté puis remplace : la page peut lire ce fichier au même moment."""
+        partial = Path(path).with_suffix(".partiel.npz")
+        np.savez_compressed(partial, **self.__dict__)
+        partial.replace(path)
+
+    def before(self, t: float) -> "Tracks":
+        n = int(np.searchsorted(self.t, t))
+        return Tracks(**{name: value[:n] for name, value in self.__dict__.items()})
 
     @classmethod
     def load(cls, path) -> "Tracks":
@@ -34,7 +42,35 @@ class Tracks:
 
 
 def follow(frames: list[tuple[float, list[dict]]]) -> Tracks:
-    """Relie les détections image par image : 2 emplacements par côté, au plus proche en position et en couleur."""
+    """Suivi des 4 joueurs sur toutes ces images."""
+    return Follower().add(frames)
+
+
+class Follower:
+    """Relie les détections image par image : 2 emplacements par côté, au plus proche en position et en couleur.
+
+    Les images arrivent dans l'ordre, en plusieurs fois si besoin : ce qui est déjà suivi ne change plus.
+    """
+
+    def __init__(self) -> None:
+        # Départ : un joueur à gauche et un à droite de chaque côté.
+        self.last = np.array([[3, 4], [7, 4], [3, 16], [7, 16]], float)
+        self.color = np.full((SLOTS, 3), np.nan)
+        self.seen = np.full(SLOTS, -np.inf)
+        self.tracks: Tracks | None = None
+
+    def add(self, frames: list[tuple[float, list[dict]]]) -> Tracks:
+        new = _extend(frames, self.last, self.color, self.seen)
+        if self.tracks is None:
+            self.tracks = new
+        elif frames:
+            pairs = zip(self.tracks.__dict__.items(), new.__dict__.values())
+            self.tracks = Tracks(**{name: np.concatenate([old, more]) for (name, old), more in pairs})
+        return self.tracks
+
+
+def _extend(frames: list[tuple[float, list[dict]]], last: np.ndarray, color: np.ndarray, seen: np.ndarray) -> Tracks:
+    """Suit ces images à partir de la dernière position, couleur et date de chacun, qu'elle met à jour sur place."""
     n = len(frames)
     out = Tracks(
         np.array([t for t, _ in frames], float),
@@ -43,10 +79,6 @@ def follow(frames: list[tuple[float, list[dict]]]) -> Tracks:
         np.full((n, SLOTS, 3), np.nan),
         np.full((n, SLOTS), np.nan),
     )
-    # Départ : un joueur à gauche et un à droite de chaque côté.
-    last = np.array([[3, 4], [7, 4], [3, 16], [7, 16]], float)
-    color = np.full((SLOTS, 3), np.nan)
-    seen = np.full(SLOTS, -np.inf)
     for i, (t, people) in enumerate(frames):
         if not people:
             continue
@@ -126,6 +158,11 @@ class Activity:
     def sound(self) -> bool:
         return self.hits is not None
 
+    def backwards(self) -> "Activity":
+        """Le même match, le temps à l'envers (instants négatifs)."""
+        hits = -self.hits[::-1] if self.sound else None
+        return Activity(-self.grid[::-1], self.pos[::-1], self.score[::-1], self.pace[::-1], hits)
+
 
 def activity(tracks: Tracks, hits: np.ndarray | None, begin: float = 0) -> Activity:
     grid, pos = smooth(tracks)
@@ -147,12 +184,17 @@ def activity(tracks: Tracks, hits: np.ndarray | None, begin: float = 0) -> Activ
     return Activity(grid, pos, score, pace, np.sort(hits) if sound else None)
 
 
+def _threshold(a: Activity, sensitivity: float) -> float:
+    """Au-dessus de ce score, on joue."""
+    low = np.percentile(a.score, 10)
+    return low + (0.42 - 0.22 * sensitivity) * (_otsu(a.score) - low)
+
+
 def cores(a: Activity, sensitivity: float = 0) -> list[tuple[int, int]]:
     """Cœur de chaque échange, en indices de la grille. Un creux court (lob, balle calme) ne coupe pas l'échange."""
     if len(a.score) < 3 * RATE or np.ptp(a.score) < 1e-6:
         return []
-    low = np.percentile(a.score, 10)
-    threshold = low + (0.42 - 0.22 * sensitivity) * (_otsu(a.score) - low)
+    threshold = _threshold(a, sensitivity)
     active = a.score > threshold - 0.08
     if a.sound:
         # Personne n'échange aussi longtemps sans frapper : on marche, on court après une balle, on change de côté.
@@ -170,6 +212,34 @@ def cores(a: Activity, sensitivity: float = 0) -> list[tuple[int, int]]:
         else:
             merged.append([start, end])
     return [(int(start), int(end)) for start, end in merged if (end - start) / RATE >= 1.2]
+
+
+REST = 5.0  # secondes : un reste d'extrait plus court n'est que la fin de la pause
+
+
+def another(a: Activity, start: float, end: float, before: float = 0) -> float | None:
+    """Où commence l'autre point dans [start, end], le reste d'un extrait qui en contenait deux ?
+
+    Rend None s'il n'y a que de la pause. Dans le doute, garde tout le reste : un point en trop s'efface d'une touche.
+    """
+    i, j = np.searchsorted(a.grid, [start, end])
+    if end - start < REST or j - i < 2 * RATE:
+        return None
+    playing = a.score[i:j] > _threshold(a, -1)
+    edges = np.flatnonzero(np.diff(np.r_[0, playing.astype(int), 0]))
+    runs = [(x, y) for x, y in zip(edges[::2], edges[1::2]) if y - x >= 1.2 * RATE]
+    # On marche ou on ramasse la balle juste après le premier point : l'autre vient après un creux.
+    later = [x for x, y in runs if x > 0]
+    if not later:
+        return start if runs and runs[0][1] >= REST * RATE else None
+    serve = later[0]
+    still = np.flatnonzero(a.pace[i + max(0, serve - 4 * RATE) : i + serve + 3] < 0.45)
+    if len(still):
+        serve = min(serve, max(0, serve - 4 * RATE) + int(still[-1]))
+    opening = float(a.grid[i + serve])
+    if a.sound:
+        opening = _to_the_hits(a.hits, opening, opening)[0]
+    return max(start, opening - before)
 
 
 def _quiet(a: Activity, start: int, end: int) -> bool:

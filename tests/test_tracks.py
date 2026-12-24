@@ -3,7 +3,7 @@ import pytest
 
 from padel.detect import lab, merge
 from padel.tracks import (
-    Tracks, activity, compare, follow, identify, movement, players_of, split_rallies, unfinished,
+    Follower, Tracks, activity, compare, follow, identify, movement, players_of, split_rallies, unfinished,
 )  # fmt: skip
 from simulate import SHIRTS, Match, Realistic, unhurried
 
@@ -163,3 +163,12 @@ def test_compare_counts():
 def test_same_person_in_both_views_is_counted_once():
     boxes = np.array([[0, 0, 10, 20], [1, 0, 10, 21], [30, 0, 40, 20]], float)
     assert sorted(merge(boxes, np.array([0.5, 0.9, 0.7]))) == [1, 2]
+
+
+def test_following_in_several_parts_changes_nothing():
+    frames = detections(MATCH)[:400]
+    whole_match, follower = follow(frames), Follower()
+    for a, b in [(0, 100), (100, 100), (100, 230), (230, len(frames))]:
+        tracks = follower.add(frames[a:b])
+    for name, value in whole_match.__dict__.items():
+        np.testing.assert_array_equal(value, getattr(tracks, name))

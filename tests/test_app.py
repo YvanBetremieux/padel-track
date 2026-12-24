@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import padel.store as store
+import padel.detect
 from padel import points as pts
 from padel.app import app, runner
 from padel.audio import hits
@@ -236,6 +237,34 @@ def test_a_point_can_be_stretched_up_to_its_neighbours(client, clip):
     assert client.get(url).json()["points"][0]["start"] == 0
 
 
+def test_the_other_point_of_an_extract_is_not_lost(client, clip):
+    """Deux points dans un extrait : « Fin ici » garde le premier et rajoute le second, « Début ici » l'inverse."""
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}/points"
+    one, two, three = client.get(url).json()["points"][:3]
+
+    def do(action, **body):
+        answer = client.post(f"{url}/{action}", json=body)
+        assert answer.status_code == 200, answer.text
+        return answer.json()["points"]
+
+    count = len(do("merge", id=one["id"]))
+    points = do("set", id=one["id"], end=one["end"])
+    assert len(points) == count + 1 and points[0]["end"] == one["end"] and points[2]["id"] == three["id"]
+    assert one["end"] <= points[1]["start"] <= two["start"] + 1.6 and points[1]["end"] == two["end"]
+    assert points[1]["status"] == "propose" and points[1]["near_team"] == two["near_team"]
+    assert len(do("undo")) == count  # une seule annulation pour le tout
+
+    points = do("set", id=one["id"], start=two["start"])
+    assert len(points) == count + 1 and points[1]["id"] == one["id"]
+    assert points[0]["start"] == one["start"] and one["end"] - 2.1 <= points[0]["end"] <= two["start"]
+
+    # Rogner la pause au bout d'un extrait n'invente pas de point.
+    count = len(points)
+    assert len(do("set", id=three["id"], end=three["end"] - 1.5)) == count
+    assert len(do("set", id=three["id"], start=three["start"] + 1)) == count
+
+
 def test_match_start_sets_the_warm_up_aside(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"
@@ -333,27 +362,128 @@ def test_an_analysis_can_be_continued(client, scanned):
     """Continuer ne refait rien, garde les points vérifiés, et le match entier ne lit que ce qui manque."""
     video_id, asked, analyse = scanned
     url = f"/api/videos/{video_id}"
-    assert client.post(f"{url}/analyse", json={"more": 60}).status_code == 400  # rien à continuer
+    assert client.post(f"{url}/analyse", json={"points": 3}).status_code == 400  # rien à continuer
     trial = analyse(start=40, duration=60)
     points = client.get(f"{url}/points").json()["points"]
     for p in points:
         client.post(f"{url}/points/validate", json={"id": p["id"]})
 
-    longer = analyse(more=100)
-    assert longer["debut"] == trial["debut"] and longer["fin"] >= trial["fin"] + 100 and not longer["entier"]
+    longer = analyse(points=3)
+    assert longer["debut"] == trial["debut"] and not longer["entier"]
     assert min(a for a, _ in asked) > trial["fin"] - 0.5
     after = client.get(f"{url}/points").json()["points"]
     kept = [p for p in after if p["status"] == "valide"]
     assert [(p["start"], p["end"]) for p in kept] == [(p["start"], p["end"]) for p in points]
-    assert len(after) > len(points) and after[len(points)]["start"] >= points[-1]["end"]
+    new = after[len(points) :]
+    assert len(new) == 3 and new[0]["start"] >= points[-1]["end"] and new[-1]["end"] <= longer["fin"] + 0.2
+    assert all(any(p["start"] <= a + 0.2 and p["end"] >= b - 0.2 for a, b in MATCH_300.rallies) for p in new)
     with store.db() as c:
         a = pts.get_activity(c, video_id, pts.get_tracks(video_id))
         assert len(lesson(a, (1.5, 2), 0, pts.played(c, video_id)).truth) == len(points)  # ils servent à apprendre
 
     whole = analyse()
     assert whole["entier"] and (whole["debut"], whole["fin"]) == (0, 300)
-    assert [round(x) for span in asked for x in span] == [0, round(trial["debut"]), round(longer["fin"]), 300]
-    assert client.post(f"{url}/analyse", json={"more": 60}).status_code == 400  # déjà jusqu'au bout
+    assert len(asked) == 2 and asked[0] == (0, pytest.approx(trial["debut"], abs=0.5))
+    assert asked[1][0] >= longer["fin"] - 0.5 and asked[1][1] == 300
+    assert client.post(f"{url}/analyse", json={"points": 3}).status_code == 400  # déjà jusqu'au bout
+
+
+def test_the_search_for_points_stops_at_the_end_and_survives_a_crash(client, scanned, monkeypatch):
+    video_id, asked, analyse = scanned
+    trial = analyse(start=0, duration=60)
+    run = padel.detect.Detector.run
+
+    def crash(self, source, start, end):
+        if len(asked) == 3:
+            raise OSError("arrêt")
+        yield from run(self, source, start, end)
+
+    monkeypatch.setattr(padel.detect.Detector, "run", crash)
+    with pytest.raises(OSError):
+        analyse(points=100)
+    monkeypatch.setattr(padel.detect.Detector, "run", run)
+    asked.clear()
+    with store.db() as c:
+        Job(c.execute("SELECT max(id) FROM jobs").fetchone()[0]).run()
+    result = client.get(f"/api/videos/{video_id}").json()["jobs"][0]["result"]
+    assert asked[0][0] > trial["fin"] + 25  # repart de là où il s'était arrêté
+    assert result["entier"] and result["fin"] == 300  # moins de 100 points : tout le match est lu
+
+
+def test_points_arrive_while_others_are_being_checked(client, scanned, monkeypatch):
+    """Valider, corriger et annuler pendant la recherche : rien ne se perd, et ce qui est affiché ne bouge pas."""
+    video_id, asked, analyse = scanned
+    url = f"/api/videos/{video_id}"
+    analyse(start=0, duration=60)
+    run, seen = padel.detect.Detector.run, []
+
+    def listed():
+        return client.get(f"{url}/points").json()["points"]
+
+    def meanwhile(self, source, start, end):
+        now = listed()
+        for old in seen[-1:]:
+            for p in old:
+                assert p["id"] in [q["id"] for q in now]
+        if len(seen) == 1:
+            client.post(f"{url}/points/validate", json={"id": now[0]["id"]})
+            client.post(f"{url}/points/stretch", json={"id": now[0]["id"], "edge": "end", "by": -0.5})
+        if len(seen) == 5:
+            assert len(now) > len(seen[1])  # arrivés depuis la correction, avant de l'annuler
+            back = client.post(f"{url}/points/undo", json={}).json()["points"]
+            assert [p["id"] for p in back] == [p["id"] for p in now] and back[0]["end"] == now[0]["end"] + 0.5
+        seen.append(listed())
+        yield from run(self, source, start, end)
+
+    monkeypatch.setattr(padel.detect.Detector, "run", meanwhile)
+    before = listed()
+    analyse(points=6)
+    after = listed()
+    assert len(seen) > 5 and len(after) == len(before) + 6
+    assert len({len(x) for x in seen}) >= 4  # ils sont arrivés en plusieurs fois
+    assert [(p["id"], p["start"], p["end"]) for p in after[: len(before)]] == [(p["id"], p["start"], p["end"]) for p in before]
+    assert all(a["end"] <= b["start"] + 0.01 for a, b in zip(after, after[1:]))
+    assert after[0]["status"] == "valide"
+
+
+def test_the_next_points_are_kept_ahead(client, scanned, monkeypatch):
+    video_id, asked, analyse = scanned
+    url = f"/api/videos/{video_id}"
+
+    def jobs():
+        return [(j["status"], j["params"].get("points")) for j in client.get(url).json()["jobs"] if j["kind"] == "analyse"]
+
+    analyse(start=0, duration=60)
+    last = analyse(points=3, ahead=True)
+    with store.db() as c:
+        c.execute("UPDATE jobs SET status = 'fini'")
+    points = client.get(f"{url}/points").json()["points"]
+    for left in range(len(points) - 1, 1, -1):  # la recherche repart dès qu'il en reste moins de 3
+        assert len(jobs()) == 2
+        client.post(f"{url}/points/validate", json={"id": points[len(points) - 1 - left]["id"]})
+    assert jobs()[0] == ("attente", 3) and len(jobs()) == 3
+
+    # Arrêtée en route, elle garde ce qu'elle a trouvé et ne repart pas toute seule.
+    run = padel.detect.Detector.run
+
+    def crash(self, source, start, end):
+        if len(client.get(f"{url}/points").json()["points"]) > len(points):
+            raise OSError("arrêt")
+        yield from run(self, source, start, end)
+
+    monkeypatch.setattr(padel.detect.Detector, "run", crash)
+    number = client.get(url).json()["jobs"][0]["id"]
+    with pytest.raises(OSError):
+        Job(number).run()
+    with store.db() as c:
+        c.execute("UPDATE jobs SET status = 'erreur' WHERE id = ?", [number])
+    client.post(f"/api/taches/{number}/oublier", json={})
+    video = client.get(url).json()
+    assert video["ahead"] == 0 and video["jobs"][0]["status"] == "fini" and video["jobs"][0]["result"]["fin"] > last["fin"]
+    found = client.get(f"{url}/points").json()["points"]
+    monkeypatch.setattr(padel.detect.Detector, "run", run)
+    analyse(points=2)
+    assert len(client.get(f"{url}/points").json()["points"]) == len(found) + 2
 
 
 def test_what_was_scanned_is_redone_when_court_or_model_changes(client, scanned):
@@ -458,7 +588,7 @@ def test_data_of_an_older_copy_is_found(tmp_path, monkeypatch):
 
 def test_older_database_and_calibration_still_work(tmp_path, monkeypatch, clip):
     monkeypatch.setattr(store, "DATA", tmp_path)
-    recent = ("match_start", "margin_", "learned", "cut_from", "frames_by", "forced_by")
+    recent = ("match_start", "margin_", "learned", "cut_from", "frames_by", "forced_by", "ahead")
     old = "\n".join(x for x in store.SCHEMA.splitlines() if not any(name in x for name in recent))
     points = {n: list(SMALL.project([(x, y, 0)])[0]) for n, (x, y) in EXACT.items()}
     saved = json.dumps({"points": {**points, "coin_pg": [40, 280]}})  # repère qui n'existe plus

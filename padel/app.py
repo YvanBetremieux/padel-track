@@ -89,6 +89,9 @@ class Runner:
             lines = [*lines[-60:], line.strip()]
         code = self.process.wait()
         self.job_id = None
+        if not code:
+            with db(alone=True) as c:
+                keep_ahead(c, c.execute("SELECT video_id FROM jobs WHERE id = ?", [job_id]).fetchone()[0])
         if code and not self.stopping:
             error = next((x for x in reversed(lines) if x), f"arrêt inattendu ({code})")
             with db() as c:
@@ -343,7 +346,7 @@ class MatchStart(BaseModel):
 @app.post("/api/videos/{video_id}/debut")
 def set_match_start(video_id: int, body: MatchStart):
     """Début du match : l'échauffement qui précède n'est ni analysé, ni découpé, ni exporté. 0 pour l'effacer."""
-    with db() as c:
+    with db(alone=True) as c:
         video = find(c, video_id)
         if body.t > video["info"]["duration"] - 5:
             raise HTTPException(400, "Le match ne peut pas commencer à la toute fin de la vidéo.")
@@ -360,7 +363,49 @@ class Analysis(BaseModel):
     model: str = Field("nano", pattern="^(nano|small)$")
     start: float = Field(0, ge=0)
     duration: float | None = Field(None, gt=0)
-    more: float | None = Field(None, gt=0)  # secondes à ajouter à l'analyse précédente, avec le même modèle
+    points: int | None = Field(None, ge=1, le=1000)  # continuer l'analyse précédente jusqu'à ce nombre de points de plus
+    ahead: bool = False  # ensuite, garder toujours ce nombre de points d'avance
+
+
+def last_analysis(c, video_id: int) -> dict | None:
+    return next((j["result"] for j in describe(c, video_id)["jobs"] if j["kind"] == "analyse" and j["status"] == "fini"), None)
+
+
+def forget(c, video_id: int) -> None:
+    """Abandonne une analyse arrêtée. Les points qu'elle a déjà donnés restent, et la suivante repart de là."""
+    stopped = "video_id = ? AND kind = 'analyse' AND status IN ('pause', 'erreur')"
+    c.execute(f"UPDATE jobs SET status = 'fini', message = '' WHERE {stopped} AND result IS NOT NULL", [video_id])
+    c.execute(f"DELETE FROM jobs WHERE {stopped}", [video_id])
+
+
+def search_next(c, video_id: int, last: dict, points: int) -> None:
+    params = {"model": last["modele"], "start": last["debut"], "end": last["fin"], "points": points}
+    add_job(c, video_id, "analyse", params)
+    runner.wake.set()
+
+
+def keep_ahead(c, video_id: int) -> None:
+    """Cherche la suite dès qu'il reste moins de points à valider que l'avance demandée."""
+    video, last = find(c, video_id), last_analysis(c, video_id)
+    if not video["ahead"] or last is None or video["info"]["duration"] - last["fin"] < 1:
+        return
+    todo = len(pts.played(c, video_id, "propose"))
+    busy = c.execute("SELECT 1 FROM jobs WHERE video_id = ? AND kind = 'analyse' AND status != 'fini'", [video_id]).fetchone()
+    if todo < video["ahead"] and not busy:
+        search_next(c, video_id, last, video["ahead"])
+
+
+class Ahead(BaseModel):
+    points: int = Field(ge=0, le=100)  # 0 : rien d'automatique
+
+
+@app.post("/api/videos/{video_id}/avance")
+def set_ahead(video_id: int, body: Ahead):
+    with db(alone=True) as c:
+        find(c, video_id)
+        c.execute("UPDATE videos SET ahead = ? WHERE id = ?", [body.points, video_id])
+        keep_ahead(c, video_id)
+        return describe(c, video_id)
 
 
 @app.post("/api/videos/{video_id}/analyse")
@@ -376,18 +421,17 @@ def analyse(video_id: int, body: Analysis):
         start = min(max(body.start, video["match_start"]), max(0, length - 5))
         end = min(length, start + body.duration) if body.duration else length
         params = {"model": body.model, "start": start, "end": end, "entier": body.duration is None}
-        if body.more:
-            last = next((j["result"] for j in describe(c, video_id)["jobs"] if j["kind"] == "analyse" and j["result"]), None)
+        forget(c, video_id)  # une analyse en pause serait mélangée à la nouvelle
+        if body.points:
+            last = last_analysis(c, video_id)
             if last is None:
                 raise HTTPException(400, "Lance d'abord un essai.")
-            start, end = last["debut"], min(length, last["fin"] + body.more)
-            if end - last["fin"] < 1:
+            if length - last["fin"] < 1:
                 raise HTTPException(400, "L'analyse va déjà jusqu'à la fin de la vidéo.")
-            whole = start <= video["match_start"] + 1 and end >= length
-            params = {"model": last["modele"], "start": start, "end": end, "entier": whole, "suite": True}
-        # Une analyse en pause serait mélangée à la nouvelle.
-        c.execute("DELETE FROM jobs WHERE video_id = ? AND kind = 'analyse' AND status IN ('pause', 'erreur')", [video_id])
-        add_job(c, video_id, "analyse", params)
+            c.execute("UPDATE videos SET ahead = ? WHERE id = ?", [min(body.points, 100) * body.ahead, video_id])
+            search_next(c, video_id, last, body.points)
+        else:
+            add_job(c, video_id, "analyse", params)
         result = describe(c, video_id)
     runner.wake.set()
     return result
@@ -402,8 +446,13 @@ def control(job_id: int, action: str):
             c.execute("UPDATE jobs SET status = 'attente', message = '' WHERE id = ? AND status IN ('pause', 'erreur')", [job_id])
         runner.wake.set()
     elif action == "oublier":
-        with db() as c:
-            c.execute("DELETE FROM jobs WHERE id = ? AND status IN ('pause', 'erreur')", [job_id])
+        with db(alone=True) as c:
+            row = c.execute("SELECT video_id, kind FROM jobs WHERE id = ?", [job_id]).fetchone()
+            if row and row["kind"] == "analyse":
+                c.execute("UPDATE videos SET ahead = 0 WHERE id = ?", [row["video_id"]])  # sinon elle repartirait
+                forget(c, row["video_id"])
+            else:
+                c.execute("DELETE FROM jobs WHERE id = ? AND status IN ('pause', 'erreur')", [job_id])
     else:
         raise HTTPException(404)
     return {}
@@ -501,9 +550,10 @@ class Edit(BaseModel):
 
 @app.post("/api/videos/{video_id}/points/{action}")
 def edit_points(video_id: int, action: str, body: Edit):
-    with db() as c:
+    with db(alone=True) as c:
         find(c, video_id)
         show = pts.edit(c, video_id, action, body.model_dump(exclude_unset=True))
+        keep_ahead(c, video_id)
         return {**review(c, video_id), "show": show}
 
 
@@ -516,7 +566,7 @@ class Cut(BaseModel):
 
 @app.post("/api/videos/{video_id}/decoupe")
 def cut_again(video_id: int, body: Cut):
-    with db() as c:
+    with db(alone=True) as c:
         find(c, video_id)
         pts.remember(c, video_id)
         for name, value in (("margin_before", body.before), ("margin_after", body.after), ("learned", body.learned)):

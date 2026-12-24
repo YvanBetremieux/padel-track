@@ -1,5 +1,5 @@
 // Étape 2 : essai sur 1 minute (vitesse et qualité), puis match entier.
-import { activeJob, analysis, api, attempt, clock, COLORS, fill, h, long, number, toast } from './base.js';
+import { activeJob, analysis, api, attempt, clock, COLORS, fill, h, long, nextPoints, number, toast } from './base.js';
 import { controls, matchStart, Player } from './player.js';
 
 export function analyseView(root, video, { refresh, go }) {
@@ -34,18 +34,16 @@ export function analyseView(root, video, { refresh, go }) {
     const partial = result && !done.full, late = result && !partial && result.debut > video.match_start + 1;
     const from = () => Math.min(Math.max(player?.time ?? 0, video.match_start), Math.max(0, video.info.duration - 60 * minutes));
     const cost = result?.vitesse ? ` Environ ${long((60 * minutes) / result.vitesse)} de calcul.` : '';
+    const more = nextPoints(video, { refresh });
     fill(right, 
+      more && h('div', { class: 'panel stack' }, h('h2', {}, 'Continuer'), more),
       h('div', { class: 'panel stack' },
-        h('h2', {}, 'Rechercher les joueurs'),
+        h('h2', {}, partial ? 'Recommencer autrement' : 'Rechercher les joueurs'),
         [['nano', 'Nano', 'le plus rapide'], ['small', 'Small', 'plus lent, plus précis']].map(([key, name, note]) =>
           h('label', { class: 'check' }, h('input', { type: 'radio', name: 'model', checked: model === key, onchange: () => (model = key) }),
             h('span', {}, `${name} `, h('span', { class: 'muted small' }, note)))),
-        h('label', { class: 'row' }, partial ? 'Durée' : 'Durée de l’essai', h('select', { onchange: (e) => { minutes = +e.target.value; localStorage.setItem('essai', minutes); side(); } },
+        h('label', { class: 'row' }, 'Durée de l’essai', h('select', { onchange: (e) => { minutes = +e.target.value; localStorage.setItem('essai', minutes); side(); } },
           [1, 2, 5, 10, 15, 20].map((n) => h('option', { value: n, selected: n === minutes }, `${n} min`)))),
-        partial && done.left > 1 && [
-          h('button', { class: 'main', disabled: busy, onclick: () => launch({ more: 60 * minutes })() }, 60 * minutes < done.left ? `Continuer sur ${minutes} minute${minutes > 1 ? 's' : ''} de plus` : 'Continuer jusqu’à la fin'),
-          h('p', { class: 'muted small' }, `Repart de ${clock(result.fin)}, là où l’essai s’est arrêté, et garde tout ce qui est fait.${cost}`),
-        ],
         h('button', { class: result ? '' : 'main', disabled: busy || !video.ready, onclick: () => launch({ start: from(), duration: 60 * minutes })() }, `${partial ? 'Nouvel essai de' : 'Essayer sur'} ${minutes} minute${minutes > 1 ? 's' : ''}`),
         h('p', { class: 'muted small' }, 'L’essai part de l’instant affiché dans le lecteur, jamais avant le début du match. Il se prolonge un peu s’il coupe un point.' + (partial ? ' Il remplace l’essai actuel.' : cost)),
         h('button', { disabled: busy, onclick: launch({}) }, 'Analyser tout le match'),

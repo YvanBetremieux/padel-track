@@ -82,7 +82,7 @@ kbd { font: 600 12px/1 system-ui; color: var(--muted); border: 1px solid var(--l
 .edges { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 8px 0 0; }
 .edges[hidden] { display: none; }
 .review { display: grid; grid-template-columns: 290px minmax(0, 1fr) 250px; gap: 20px; align-items: start; }
-.list { max-height: calc(100vh - 250px); overflow: auto; padding: 0; }
+.list { max-height: max(260px, calc(100vh - 440px)); overflow: auto; padding: 0; }
 .list button { display: grid; align-items: center; grid-template-columns: 26px 58px 1fr 12px; gap: 8px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 8px 12px; }
 .list button[aria-current] { background: var(--raised); box-shadow: inset 3px 0 var(--ball); }
 .list .tag, .list .tag span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

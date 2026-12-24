@@ -8,7 +8,9 @@ import numpy as np
 
 from padel import learn
 from padel.store import db, folder, get_video
-from padel.tracks import Activity, Tracks, activity, compare, identify, margins, movement, split_rallies, widen
+from padel.tracks import (
+    Activity, Tracks, activity, another, compare, identify, margins, movement, split_rallies, widen,
+)  # fmt: skip
 
 OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": "Faute provoquée"}
 FIELDS = (
@@ -139,11 +141,54 @@ def segment(c: sqlite3.Connection, video_id: int, sensitivity: float) -> None:
     c.execute("DELETE FROM proposals WHERE video_id = ? AND start >= ?", [video_id, past])
     c.executemany("INSERT INTO proposals VALUES (?, ?, ?)", [(video_id, a, b) for a, b in found if a >= past])
     c.execute("DELETE FROM points WHERE video_id = ? AND status = 'propose' AND manual = 0", [video_id])
-    kept = load(c, video_id)
-    for a, b in found:
-        if not any(min(b, p["end"]) - max(a, p["start"]) > 0.4 * min(b - a, p["end"] - p["start"]) for p in kept):
-            _save(c, video_id, {"start": a, "end": b})
+    for a, b in unknown(c, video_id, found):
+        _save(c, video_id, {"start": a, "end": b})
     _identify(c, video_id, keep_teams=False)
+
+
+def publish(c: sqlite3.Connection, video_id: int, spans: list, tracks: Tracks, room: int, cut_from: int) -> list:
+    """Ajoute au plus `room` points à la suite, sans rien changer aux autres : on peut être en train de les vérifier.
+
+    Rend les intervalles traités, y compris ceux qui étaient déjà dans la liste.
+    """
+    before = {p["id"]: p for p in load(c, video_id)}
+    used = []
+    for a, b in spans:
+        if room <= 0:
+            break
+        a = max([a, *(p["end"] for p in before.values() if p["start"] < a and p["end"] < b)])
+        used.append((a, b))
+        c.execute("INSERT INTO proposals VALUES (?, ?, ?)", [video_id, a, b])
+        for start, end in unknown(c, video_id, [(a, b)]):
+            _save(c, video_id, {"start": start, "end": end})
+            room -= 1
+    # Qui est qui : les nouveaux s'alignent sur les anciens, qui gardent leurs joueurs.
+    points = [{**p, "status": "valide", "locked": 1} if p["id"] in before else p for p in played(c, video_id, "propose", "valide")]
+    identify(tracks, points)
+    for p in points:
+        if p["id"] not in before:
+            _save(c, video_id, p)
+    # Annuler une correction d'avant leur arrivée ne doit pas les faire disparaître.
+    new = [p for p in load(c, video_id) if p["id"] not in before]
+    for row in c.execute("SELECT id, points FROM undo WHERE video_id = ?", [video_id]).fetchall():
+        c.execute("UPDATE undo SET points = ? WHERE id = ?", [json.dumps(json.loads(row["points"]) + new), row["id"]])
+    c.execute("UPDATE videos SET cut_from = ? WHERE id = ?", [cut_from, video_id])
+    return used
+
+
+def proposed(c: sqlite3.Connection, video_id: int) -> float:
+    """Jusqu'où des points ont déjà été proposés."""
+    return c.execute("SELECT coalesce(max(end), 0) FROM proposals WHERE video_id = ?", [video_id]).fetchone()[0]
+
+
+def unknown(c: sqlite3.Connection, video_id: int, spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Intervalles qui ne recouvrent aucun point validé, supprimé ou retouché à la main."""
+    kept = [p for p in load(c, video_id) if p["manual"] or p["status"] != "propose"]
+    return [
+        (a, b)
+        for a, b in spans
+        if not any(min(b, p["end"]) - max(a, p["start"]) > 0.4 * min(b - a, p["end"] - p["start"]) for p in kept)
+    ]
 
 
 def remember(c: sqlite3.Connection, video_id: int) -> None:
@@ -199,6 +244,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
     target = point["id"]
 
     if action == "set":
+        was = point["start"], point["end"]
         for key in ("player", "outcome", "forced_by", "start", "end"):
             if key in body:
                 point[key] = body[key]
@@ -213,7 +259,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
             point["forced_by"] = None  # le joueur ou l'issue vient de changer : ce choix ne tient plus
         if not 0 <= point["start"] < point["end"] - 0.5:
             raise BadEdit("Le début doit être avant la fin.")
-        changed = [point]
+        changed = [point, *_left_out(c, video_id, point, *was)]
     elif action == "stretch":
         before = points[index - 1] if index else None
         _stretch(point, body["edge"], float(body["by"]), before, after, get_video(c, video_id))
@@ -253,9 +299,23 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
         _save(c, video_id, p)
     if action == "merge":
         c.execute("DELETE FROM points WHERE id = ?", [after["id"]])
-    if action in ("split", "merge", "flip"):
+    if action in ("split", "merge", "flip") or (action == "set" and len(changed) > 1):
         _identify(c, video_id, keep_teams=True)
     return target
+
+
+def _left_out(c: sqlite3.Connection, video_id: int, point: dict, start: float, end: float) -> list[dict]:
+    """L'autre point de l'extrait, quand « Fin ici » ou « Début ici » vient de l'en retirer, sans la pause entre les deux."""
+    if (point["start"], point["end"]) == (start, end) or (tracks := get_tracks(video_id)) is None:
+        return []
+    a = get_activity(c, video_id, tracks)
+    before, after = around(get_video(c, video_id), a.sound)
+    spans = []
+    if (t := another(a, point["end"], end, before)) is not None:
+        spans.append((t, end))
+    if (t := another(a.backwards(), -point["start"], -start, after)) is not None:
+        spans.append((start, -t))
+    return [{"start": round(a, 2), "end": round(b, 2), "manual": 1, "near_team": point["near_team"]} for a, b in spans]
 
 
 def _stretch(point: dict, edge: str, by: float, before: dict | None, after: dict | None, video: dict) -> None:

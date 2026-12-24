@@ -77,3 +77,40 @@ export function analysis(video) {
   const full = result.entier ?? result.fin - result.debut >= video.info.duration - 6;
   return { result, full, left: full ? 0 : Math.max(0, video.info.duration - result.fin) };
 }
+
+/** « Chercher les x points suivants » : ils arrivent dans la liste un par un. Rien s'il ne reste plus de vidéo. */
+export function nextPoints(video, { refresh, main = true }) {
+  const ALL = 1000, done = analysis(video), running = ['attente', 'en cours'].includes(activeJob(video, 'analyse')?.status);
+  if (!done || (done.left < 1 && !running)) return null;
+  const { result } = done, found = video.points.propose + video.points.valide;
+  const box = h('div', { class: 'stack', style: { gap: '8px' } });
+  const say = (...text) => h('p', { class: 'muted small' }, ...text);
+  const draw = () => {
+    const count = +(localStorage.getItem('suivants') ?? 10), wish = localStorage.getItem('avance') !== 'non';
+    const change = attempt(async (points, on) => {
+      localStorage.setItem('suivants', points);
+      localStorage.setItem('avance', on ? 'oui' : 'non');
+      // Déjà en route : le réglage s'applique tout de suite. Sinon il attend le bouton.
+      if (video.ahead || (running && points !== ALL)) { await api(`videos/${video.id}/avance`, { points: on && points !== ALL ? points : 0 }); await refresh(); }
+      draw();
+    });
+    const auto = count !== ALL && h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: running || video.ahead ? video.ahead > 0 : wish, onchange: (e) => change(count, e.target.checked) }),
+      h('span', {}, `Garder ${video.ahead || count} points d’avance pendant que je valide`));
+    if (running) {
+      return fill(box, h('p', { class: 'small' }, 'Recherche en cours : chaque point arrive dans la liste dès qu’il est prêt. Tu peux valider en même temps.'), auto);
+    }
+    const film = found && count !== ALL ? (count * (result.fin - result.debut)) / found : done.left;
+    fill(box,
+      h('label', { class: 'row' }, 'Points suivants', h('select', { onchange: (e) => change(+e.target.value, wish) },
+        [5, 10, 20, 50, ALL].map((x) => h('option', { value: x, selected: x === count }, x === ALL ? 'tous' : x)))),
+      h('button', { class: main ? 'main' : '', onclick: attempt(async () => {
+        await api(`videos/${video.id}/analyse`, { points: count, ahead: wish && count !== ALL });
+        toast('C’est parti : les points arrivent dans la liste dès qu’ils sont prêts.');
+        await refresh();
+      }) }, count === ALL ? 'Chercher tous les points suivants' : `Chercher les ${count} points suivants`),
+      auto,
+      say(`Repart de ${clock(result.fin)}, sans rien refaire. `, `Environ ${long(Math.min(film, done.left))} de vidéo${result.vitesse ? `, ${long(Math.min(film, done.left) / result.vitesse)} de calcul` : ''}.`));
+  };
+  draw();
+  return box;
+}
