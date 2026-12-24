@@ -1,0 +1,271 @@
+"""Suivi des 4 joueurs, découpe en points et identité, à partir des détections."""
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.ndimage import gaussian_filter1d, median_filter, uniform_filter1d
+from scipy.optimize import linear_sum_assignment
+
+from padel.court import NET, WIDTH
+
+SLOTS = 4  # 0 et 1 : côté proche ; 2 et 3 : côté opposé
+RATE = 5  # pas de la grille régulière utilisée pour l'activité, en Hz
+
+
+@dataclass
+class Tracks:
+    t: np.ndarray  # (n,)
+    box: np.ndarray  # (n, 4, 4), NaN si le joueur n'est pas vu
+    pos: np.ndarray  # (n, 4, 2), en mètres
+    lab: np.ndarray  # (n, 4, 3)
+    conf: np.ndarray  # (n, 4)
+
+    def save(self, path) -> None:
+        np.savez_compressed(path, **self.__dict__)
+
+    @classmethod
+    def load(cls, path) -> "Tracks":
+        with np.load(path) as data:
+            return cls(**{name: data[name] for name in data.files})
+
+
+def follow(frames: list[tuple[float, list[dict]]]) -> Tracks:
+    """Relie les détections image par image : 2 emplacements par côté, au plus proche en position et en couleur."""
+    n = len(frames)
+    out = Tracks(
+        np.array([t for t, _ in frames], float),
+        np.full((n, SLOTS, 4), np.nan),
+        np.full((n, SLOTS, 2), np.nan),
+        np.full((n, SLOTS, 3), np.nan),
+        np.full((n, SLOTS), np.nan),
+    )
+    # Départ : un joueur à gauche et un à droite de chaque côté.
+    last = np.array([[3, 4], [7, 4], [3, 16], [7, 16]], float)
+    color = np.full((SLOTS, 3), np.nan)
+    seen = np.full(SLOTS, -np.inf)
+    for i, (t, people) in enumerate(frames):
+        if not people:
+            continue
+        p = np.array([[d["x"], d["y"]] for d in people])
+        c = np.array([d["lab"] for d in people])
+        conf = np.array([d["conf"] for d in people])
+        lost = np.minimum(t - seen, 5)
+        cost = np.hypot(*(last[:, None] - p[None]).transpose(2, 0, 1))
+        # Plus un joueur est perdu depuis longtemps, moins sa dernière position compte.
+        reach = 1.2 + 7 * lost
+        cost = np.where(cost > reach[:, None], 6 + cost, cost / (1 + lost[:, None]))
+        cost += np.nan_to_num(np.linalg.norm(color[:, None] - c[None], axis=2)) * 0.03 + 1.5 * (1 - conf)
+        # Chacun reste de son côté du filet pendant un échange ; petite tolérance pour l'imprécision au filet.
+        beyond = np.r_[[p[:, 1] - NET] * 2, [NET - p[:, 1]] * 2]
+        cost += np.where(beyond > 0.8, 1e3, 4 * np.maximum(beyond, 0))
+        for slot, k in zip(*linear_sum_assignment(cost)):
+            if cost[slot, k] >= 500 or (cost[slot, k] > 6 and lost[slot] < 0.8):
+                continue
+            out.box[i, slot], out.pos[i, slot] = people[k]["box"], p[k]
+            out.lab[i, slot], out.conf[i, slot] = c[k], conf[k]
+            color[slot] = c[k] if np.isnan(color[slot]).any() else 0.9 * color[slot] + 0.1 * c[k]
+            last[slot], seen[slot] = p[k], t
+    return out
+
+
+def smooth(tracks: Tracks, max_gap: float = 1.5) -> tuple[np.ndarray, np.ndarray]:
+    """Positions lissées sur une grille régulière. Les trous courts sont comblés, les longs restent à NaN."""
+    grid = np.arange(tracks.t[0], tracks.t[-1] + 1e-9, 1 / RATE)
+    pos = np.full((len(grid), SLOTS, 2), np.nan)
+    for slot in range(SLOTS):
+        ok = np.isfinite(tracks.pos[:, slot, 0])
+        if ok.sum() < 5:
+            continue
+        t = tracks.t[ok]
+        right = np.clip(np.searchsorted(t, grid), 1, len(t) - 1)
+        hole = (t[right] - t[right - 1] > max_gap) | (grid < t[0]) | (grid > t[-1])
+        for axis in range(2):
+            line = np.interp(grid, t, tracks.pos[ok, slot, axis])
+            line = gaussian_filter1d(median_filter(line, 3, mode="nearest"), 0.2 * RATE)
+            pos[:, slot, axis] = np.where(hole, np.nan, line)
+    return grid, pos
+
+
+def speeds(pos: np.ndarray) -> np.ndarray:
+    """Vitesse de chaque joueur en m/s, plafonnée : au-delà c'est une erreur de suivi."""
+    if len(pos) < 2:
+        return np.zeros(pos.shape[:2])
+    return np.minimum(np.hypot(*np.moveaxis(np.gradient(pos, 1 / RATE, axis=0), 2, 0)), 7)
+
+
+def _scaled(x: np.ndarray) -> np.ndarray:
+    low, mid, high = np.percentile(x, [10, 50, 90])
+    return (x - mid) / max(high - low, 1e-6)
+
+
+def _otsu(x: np.ndarray) -> float:
+    """Seuil qui sépare au mieux les valeurs en deux groupes."""
+    s = np.sort(x)
+    n = np.arange(1, len(s))
+    left = np.cumsum(s)[:-1] / n
+    right = (s.sum() - np.cumsum(s)[:-1]) / (len(s) - n)
+    best = int(np.argmax(n * (len(s) - n) * (left - right) ** 2))
+    return float((s[best] + s[best + 1]) / 2)
+
+
+def activity(tracks: Tracks, hits: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+    """Indice d'activité au cours du temps : mouvement des joueurs, et densité de frappes s'il y a du son."""
+    grid, pos = smooth(tracks)
+    v = speeds(pos)
+    known = np.isfinite(v)
+    mean = np.where(known, v, 0).sum(1) / np.maximum(known.sum(1), 1)
+    score = _scaled(uniform_filter1d(mean, int(2.4 * RATE)))
+    if hits is not None and len(hits) > 10:
+        count = np.histogram(hits, np.r_[grid, grid[-1] + 1 / RATE])[0].astype(float)
+        density = uniform_filter1d(count, int(3 * RATE))
+        if np.ptp(density) > 0:
+            score = score + 0.7 * _scaled(density)
+    return grid, score
+
+
+def split_rallies(grid: np.ndarray, score: np.ndarray, sensitivity: float = 0) -> list[tuple[float, float]]:
+    """Découpe en échanges. `sensitivity` de -1 (peu de points, sûrs) à 1 (beaucoup, quitte à en jeter)."""
+    if len(score) < 3 * RATE or np.ptp(score) < 1e-6:
+        return []
+    threshold = _otsu(score) - 0.35 * sensitivity
+    active = score > threshold - 0.08
+    edges = np.flatnonzero(np.diff(np.r_[0, active.astype(int), 0]))
+    spans = [[a, b] for a, b in zip(edges[::2], edges[1::2]) if score[a:b].max() > threshold + 0.08]
+    merged: list[list[int]] = []
+    for a, b in spans:
+        if merged and a - merged[-1][1] < 1.6 * RATE:
+            merged[-1][1] = b
+        else:
+            merged.append([a, b])
+    last = len(grid) - 1
+    # Le serveur est presque immobile avant de servir : on garde une marge avant et après.
+    return [
+        (round(max(0.0, float(grid[a]) - 0.8), 2), round(float(grid[min(b, last)]) + 0.8, 2))
+        for a, b in merged
+        if (b - a) / RATE >= 2.5
+    ]
+
+
+def compare(proposed: list[tuple[float, float]], truth: list[tuple[float, float]]) -> dict:
+    """Points trouvés, manqués et en trop. Trouvé : recouvrement d'au moins 50 % (intersection sur union)."""
+    free = list(proposed)
+    found, gaps = 0, []
+    for a, b in truth:
+        scores = [(min(b, d) - max(a, c)) / (max(b, d) - min(a, c)) for c, d in free]
+        if scores and max(scores) >= 0.5:
+            c, d = free.pop(int(np.argmax(scores)))
+            gaps += [abs(a - c), abs(b - d)]
+            found += 1
+    return {
+        "vrais": len(truth),
+        "trouves": found,
+        "manques": len(truth) - found,
+        "en_trop": len(free),
+        "ecart_moyen_s": round(float(np.mean(gaps)), 2) if gaps else None,
+    }
+
+
+def _features(tracks: Tracks, start: float, end: float) -> np.ndarray:
+    """Par emplacement : couleur Lab du torse (clarté réduite de moitié) et place habituelle, vue du joueur."""
+    rows = slice(*np.searchsorted(tracks.t, [start, end]))
+    out = np.full((SLOTS, 4), np.nan)
+    for slot in range(SLOTS):
+        ok = np.isfinite(tracks.pos[rows, slot, 0])
+        if ok.sum() < 3:
+            continue
+        color = np.median(tracks.lab[rows, slot][ok], axis=0) * [0.5, 1, 1]
+        x = np.median(tracks.pos[rows, slot, 0][ok])
+        out[slot] = [*color, x if slot < 2 else WIDTH - x]
+    return out
+
+
+SIGMA = np.array([12, 12, 12, 2.5])  # écarts tolérés : couleur, puis mètres
+
+
+def _cost(feature: np.ndarray, profile: np.ndarray) -> float:
+    gap = (feature - profile) / SIGMA
+    return float(np.minimum(np.nansum(gap**2), 12)) if np.isfinite(gap).any() else 1.0
+
+
+def identify(tracks: Tracks, points: list[dict], keep_teams: bool = False) -> None:
+    """Associe les emplacements aux joueurs 1-2 (équipe A) et 3-4 (équipe B), et repère les changements de côté.
+
+    Complète chaque point avec `near_team`, `near_swap`, `far_swap`. L'équipe A est celle qui commence côté
+    proche, le joueur 1 celui qui y joue le plus souvent à gauche. Les points `locked` ne sont pas modifiés ;
+    ceux déjà validés gardent leur côté, et guident leurs voisins.
+    """
+    if not points:
+        return
+    features = [_features(tracks, p["start"], p["end"]) for p in points]
+    first = np.nanmedian(np.array(features[:3]), axis=0) if np.isfinite(features[0]).any() else features[0]
+    profile = np.full((4, 4), np.nan)
+    for team, slots in enumerate(([0, 1], [2, 3])):
+        # Vu du joueur : la gauche du terrain est à x petit des deux côtés après retournement.
+        order = sorted(slots, key=lambda s: np.nan_to_num(first[s, 3], nan=5.0 + s))
+        profile[2 * team : 2 * team + 2] = first[order]
+
+    def pair(feature, slots, team):
+        straight = _cost(feature[slots[0]], profile[2 * team]) + _cost(feature[slots[1]], profile[2 * team + 1])
+        crossed = _cost(feature[slots[0]], profile[2 * team + 1]) + _cost(feature[slots[1]], profile[2 * team])
+        return (crossed, True) if crossed < straight else (straight, False)
+
+    for _ in range(6):
+        near = [[pair(f, (0, 1), 0), pair(f, (0, 1), 1)] for f in features]
+        far = [[pair(f, (2, 3), 1), pair(f, (2, 3), 0)] for f in features]
+        if keep_teams:
+            state = [p["near_team"] - 1 for p in points]
+        else:
+            cost = np.array([[near[i][s][0] + far[i][s][0] for s in (0, 1)] for i in range(len(points))])
+            for i, point in enumerate(points):
+                if point.get("locked") or point.get("status") == "valide":
+                    cost[i, 2 - point["near_team"]] += 1e6
+            state = _viterbi(cost)
+        samples: list[list] = [[], [], [], []]
+        for i, (point, s) in enumerate(zip(points, state)):
+            if not point.get("locked"):
+                point.update(near_team=s + 1, near_swap=bool(near[i][s][1]), far_swap=bool(far[i][s][1]))
+            for slot, player in enumerate(players_of(point)):
+                if np.isfinite(features[i][slot]).all():
+                    samples[player - 1].append(features[i][slot])
+        updated = np.array([np.median(s, axis=0) if s else profile[k] for k, s in enumerate(samples)])
+        if np.allclose(updated, profile, equal_nan=True):
+            break
+        profile = updated
+
+
+def _viterbi(cost: np.ndarray, switch: float = 6) -> list[int]:
+    """Suite de côtés la plus probable, un changement devant être nettement justifié."""
+    total, back = cost[0] + [0, switch], []
+    for row in cost[1:]:
+        stay, move = total, total[::-1] + switch
+        back.append(np.where(move < stay, [1, 0], [0, 1]))
+        total = np.minimum(stay, move) + row
+    state = [int(np.argmin(total))]
+    for step in reversed(back):
+        state.append(int(step[state[-1]]))
+    return state[::-1]
+
+
+def players_of(point: dict) -> list[int]:
+    """Numéro du joueur (1 à 4) pour chaque emplacement du suivi."""
+    near = [1, 2] if point["near_team"] == 1 else [3, 4]
+    far = [3, 4] if point["near_team"] == 1 else [1, 2]
+    return (near[::-1] if point["near_swap"] else near) + (far[::-1] if point["far_swap"] else far)
+
+
+def movement(tracks: Tracks, points: list[dict]) -> dict[int, dict]:
+    """Par joueur, sur les points donnés : distance parcourue et part du temps au filet (moins de 4 m)."""
+    total = {n: {"distance": 0.0, "net": 0, "seen": 0, "points": 0} for n in range(1, 5)}
+    if len(tracks.t) < 2:
+        return total
+    grid, pos = smooth(tracks)
+    v = speeds(pos)
+    for point in points:
+        rows = slice(*np.searchsorted(grid, [point["start"], point["end"]]))
+        for slot, player in enumerate(players_of(point)):
+            ok = np.isfinite(v[rows, slot])
+            total[player]["distance"] += float(v[rows, slot][ok].sum()) / RATE
+            total[player]["net"] += int((np.abs(pos[rows, slot, 1][ok] - NET) < 4).sum())
+            total[player]["seen"] += int(ok.sum())
+            total[player]["points"] += bool(ok.any())
+    return total

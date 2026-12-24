@@ -1,33 +1,53 @@
-# padel-track
+# Padel Track
 
-Analyse locale de vidéos de padel. Rien ne sort de la machine : seuls les poids du modèle sont téléchargés, au premier lancement.
+Repère les points dans la vidéo d'un match de padel, retire les pauses, et sort des stats et des clips par joueur.
 
-## Détection des joueurs
+Le logiciel tourne entièrement sur ta machine, avec une page web locale comme interface. La vidéo n'est ni copiée, ni envoyée. Internet sert seulement à l'installation, au téléchargement du modèle (une fois) et aux mises à jour.
 
-Il faut [uv](https://docs.astral.sh/uv/) (`brew install uv`). Les commandes se lancent depuis la racine du dépôt.
+## Installer (Mac)
 
-1. Cliquer une fois le contour du terrain (6 points, dans le navigateur) :
+Dans le Terminal :
 
-   ```bash
-   uv run python -m padel.zone videos/video.mp4
-   ```
+```bash
+git clone -b claude/clever-sagan-cy9y90 https://github.com/YvanBetremieux/padel-track.git ~/padel-track
+```
 
-2. Analyser 1 min :
+Puis ouvre le dossier `padel-track` et double-clique sur **Padel Track.command**. Il installe ce qui manque, se met à jour, et ouvre la page. Laisse sa fenêtre ouverte tant que tu utilises le logiciel.
 
-   ```bash
-   uv run python -m padel.detect videos/video.mp4 --duration 60
-   ```
+Sans le double-clic : `uv run --no-dev python -m padel`.
 
-Résultats dans `data/<nom de la vidéo>/<modèle>/` :
+## Utiliser
 
-- `joueurs.mp4` : vidéo annotée
-- `joueurs.jsonl` : une ligne par image analysée, avec le temps réel en secondes et les boîtes en pixels de la vidéo d'origine
-- `rapport.json` : vitesse par étape et part des images où les 4 joueurs sont trouvés
+1. **Terrain** : clique les repères du terrain (6 au minimum). Les lignes calculées se dessinent sur l'image.
+2. **Analyse** : essaie d'abord sur 1 minute pour voir la qualité et la vitesse, puis lance le match entier. L'analyse reprend où elle en était après une pause ou un arrêt.
+3. **Points** : chaque point tourne en boucle, valide-le au clavier. Un curseur règle la découpe automatique.
+4. **Stats et clips** : match sans les pauses (sans rien valider si tu veux), clips et montage par joueur, points en CSV.
 
-Options utiles : `--model small`, `--half` (float16), `--fps 0` (toutes les images, 10 par seconde par défaut), `--start 120`.
+| Touche | Action |
+| --- | --- |
+| `1` à `4` | joueur qui joue la dernière balle (pour une faute, celui qui la commet) |
+| `G` `D` `P` | coup gagnant, faute directe, faute provoquée |
+| `Entrée` | valider et passer au suivant |
+| `⌫` `Z` | supprimer, annuler |
+| `I` `O` | début ici, fin ici |
+| `C` `F` `A` | couper, fusionner avec le suivant, ajouter un point |
+| `X` | changement de côté à partir d'ici |
+| `J` `K` | inverser les 2 joueurs proches, les 2 opposés |
+| `Espace` `←` `→` `↑` `↓` | lecture, 1 s avant ou après, point précédent ou suivant |
 
-## Tests
+Tout ce que le logiciel produit est dans `data/`, hors de git. Supprimer ce dossier remet tout à zéro.
+
+## Comment ça marche
+
+- `video.py` : lecture par timestamps réels, bandes noires, encodage avec ffmpeg (VideoToolbox sur Mac)
+- `court.py` : homographie et distorsion à partir des repères
+- `detect.py` : RF-DETR (Apache 2.0), 6 images par seconde, en deux vues : tout le terrain, et un zoom sur le fond
+- `tracks.py` : suivi des 4 joueurs, découpe en points, identité et changements de côté
+- `audio.py` : frappes dans le son, s'il y en a
+- `worker.py`, `app.py`, `points.py`, `store.py` : tâches de fond, serveur local, corrections, base SQLite
 
 ```bash
 uv run pytest
 ```
+
+Les tests utilisent un match simulé (`tests/simulate.py`), à la vérité connue. Ils vérifient la chaîne, pas la qualité sur une vraie vidéo : celle-ci se mesure dans l'onglet Points, à mesure que tu valides.

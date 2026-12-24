@@ -2,16 +2,20 @@
 name = "padel-track"
 version = "0.1.0"
 description = "Analyse locale de vidéos de padel"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 dependencies = [
-    "av>=19.1",          # BSD-3 : décodage/encodage avec les timestamps réels
+    "av>=19.1",              # BSD-3 : lecture image par image avec les timestamps réels
+    "fastapi>=0.168",        # MIT
+    "imageio-ffmpeg>=0.8.2", # BSD-2 : fournit ffmpeg, avec VideoToolbox sur Mac
     "numpy",
     "pillow>=11",
-    "rfdetr>=1.14,<2",   # Apache 2.0 (Nano et Small)
+    "rfdetr>=1.14,<2",       # Apache 2.0 (Nano et Small)
+    "scipy",                 # BSD-3
+    "uvicorn>=0.58",         # BSD-3
 ]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = ["httpx", "pytest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,130 @@
+import numpy as np
+import pytest
+
+from padel.detect import lab, merge
+from padel.tracks import (
+    Tracks, activity, compare, follow, identify, movement, players_of, split_rallies,
+)  # fmt: skip
+from simulate import SHIRTS, Match
+
+MATCH = Match()
+
+
+def detections(match, seed=0, miss=0.12, fps=6):
+    """Détections plausibles : bruit de position, joueurs manqués, ordre mélangé, intrus de temps en temps."""
+    rng = np.random.default_rng(seed)
+    frames = []
+    for i in range(0, len(match.t), round(match.fps / fps)):
+        people = []
+        for player, path in match.pos.items():
+            if rng.random() < miss:
+                continue
+            x, y = path[i] + rng.normal(0, [0.06, 0.1 + 0.012 * path[i][1]])
+            color = lab(np.array([[SHIRTS[player]]])) + rng.normal(0, 4, 3)
+            people.append({"box": [x, y, x + 1, y + 2], "conf": rng.uniform(0.5, 0.95), "x": x, "y": y, "lab": color})
+        if rng.random() < 0.1:
+            people.append({"box": [0, 0, 1, 1], "conf": 0.32, "x": 5, "y": 20.6, "lab": np.array([60, 0, 0])})
+        rng.shuffle(people)
+        frames.append((float(match.t[i]), people))
+    return frames
+
+
+@pytest.fixture(scope="module")
+def tracks():
+    return follow(detections(MATCH))
+
+
+def real_player(match, t, pos):
+    i = int(round(t * match.fps))
+    return min(match.pos, key=lambda n: np.hypot(*(match.pos[n][i] - pos)))
+
+
+@pytest.mark.parametrize("sound", [False, True])
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_rallies_match_the_truth(seed, sound):
+    match = Match(seed=seed)
+    grid, score = activity(follow(detections(match, seed)), match.hits if sound else None)
+    result = compare(split_rallies(grid, score), match.rallies)
+    assert result["trouves"] >= 4, result
+    assert result["en_trop"] <= 1, result
+
+
+def test_sensitivity_gives_more_time_in_play(tracks):
+    grid, score = activity(tracks, None)
+    played = [sum(b - a for a, b in split_rallies(grid, score, s)) for s in (-1, 0, 1)]
+    assert played[0] <= played[1] <= played[2] and played[0] < played[2]
+
+
+def test_each_slot_follows_one_player_during_a_rally(tracks):
+    for start, end in MATCH.rallies:
+        for slot in range(4):
+            rows = (tracks.t >= start) & (tracks.t < end) & np.isfinite(tracks.pos[:, slot, 0])
+            who = [real_player(MATCH, t, p) for t, p in zip(tracks.t[rows], tracks.pos[rows, slot])]
+            assert np.mean(np.array(who) == max(set(who), key=who.count)) > 0.95
+
+
+def test_side_change_and_identity(tracks):
+    points = [{"start": a, "end": b} for a, b in MATCH.rallies]
+    identify(tracks, points)
+    assert [p["near_team"] for p in points] == [1, 1, 1, 2, 2]
+    # La numérotation (qui est 1, qui est 2) est libre, mais elle doit désigner la même personne tout le match.
+    people = {n: set() for n in range(1, 5)}
+    for p in points:
+        i = np.searchsorted(tracks.t, (p["start"] + p["end"]) / 2)
+        for slot, n in enumerate(players_of(p)):
+            near = [j for j in range(i - 5, i + 5) if np.isfinite(tracks.pos[j, slot, 0])]
+            people[n].add(real_player(MATCH, tracks.t[near[0]], tracks.pos[near[0], slot]))
+    assert all(len(who) == 1 for who in people.values()), people
+
+
+def test_locked_and_forced_sides_are_respected(tracks):
+    points = [{"start": a, "end": b, "near_team": 1, "near_swap": False, "far_swap": False} for a, b in MATCH.rallies]
+    points[1].update(near_swap=True, far_swap=True, locked=1)
+    identify(tracks, points, keep_teams=True)
+    assert [p["near_team"] for p in points] == [1] * 5
+    assert points[1]["near_swap"] and points[1]["far_swap"]
+
+
+def test_validated_points_guide_their_neighbours(tracks):
+    points = [{"start": a, "end": b} for a, b in MATCH.rallies]
+    points[4].update(near_team=1, near_swap=False, far_swap=False, status="valide")
+    identify(tracks, points)
+    assert points[4]["near_team"] == 1
+
+
+def test_distance_is_close_to_reality(tracks):
+    points = [{"start": a, "end": b} for a, b in MATCH.rallies]
+    identify(tracks, points)
+    found = sorted(m["distance"] for m in movement(tracks, points).values())
+    truth = []
+    for path in MATCH.pos.values():
+        step = np.r_[0, np.hypot(*np.diff(path, axis=0).T)]
+        truth.append(sum(step[(MATCH.t >= a) & (MATCH.t < b)].sum() for a, b in MATCH.rallies))
+    # Le lissage rabote les changements de direction très brusques du simulateur.
+    assert np.allclose(found, sorted(truth), rtol=0.35)
+
+
+def test_empty_or_absurd_input_does_not_crash():
+    empty = follow([(i / 6, []) for i in range(300)])
+    grid, score = activity(empty, None)
+    assert split_rallies(grid, score) == []
+    points = [{"start": 1, "end": 5}]
+    identify(empty, points)
+    assert sorted(players_of(points[0])) == [1, 2, 3, 4]
+    movement(empty, points)
+
+
+def test_save_and_load(tracks, tmp_path):
+    tracks.save(tmp_path / "t.npz")
+    assert np.allclose(Tracks.load(tmp_path / "t.npz").pos, tracks.pos, equal_nan=True)
+
+
+def test_compare_counts():
+    assert compare([(0, 10), (20, 30), (50, 60)], [(1, 10), (21, 31), (35, 45)]) == {
+        "vrais": 3, "trouves": 2, "manques": 1, "en_trop": 1, "ecart_moyen_s": 0.75,
+    }  # fmt: skip
+
+
+def test_same_person_in_both_views_is_counted_once():
+    boxes = np.array([[0, 0, 10, 20], [1, 0, 10, 21], [30, 0, 40, 20]], float)
+    assert sorted(merge(boxes, np.array([0.5, 0.9, 0.7]))) == [1, 2]

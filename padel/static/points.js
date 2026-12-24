@@ -1,0 +1,160 @@
+// Étape 3 : valider les points au clavier.
+import { api, attempt, clock, COLORS, fill, h, number, OUTCOMES } from './base.js';
+import { controls, Player } from './player.js';
+
+const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee' };
+
+export function pointsView(root, video) {
+  const player = new Player(video);
+  let points = [], quality = null, canUndo = false, sensitivity = 0, current = null, busy = false;
+
+  const list = h('div', { class: 'panel list' }), line = h('div', { class: 'timeline', role: 'group', 'aria-label': 'Points du match' });
+  const cursor = h('b'), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' });
+  const bar = controls(player, { bar: false });
+  const slider = h('input', { type: 'range', min: -1, max: 1, step: 0.25, 'aria-label': 'Sensibilité de la découpe', onchange: attempt(async () => {
+    accept(await api(`videos/${video.id}/decoupe`, { sensitivity: +slider.value }));
+    open(points.find((p) => p.status === 'propose') ?? points[0]);
+  }) });
+  root.append(h('div', { class: 'review' },
+    h('div', { class: 'stack' }, summary, list),
+    h('div', {}, title, player.el, bar, line, panel),
+    h('div', { class: 'stack' },
+      h('div', { class: 'panel' }, player.radar),
+      h('div', { class: 'panel stack' }, h('h3', {}, 'Découpe automatique'),
+        h('div', { class: 'row small muted', style: { 'justify-content': 'space-between' } }, h('span', {}, 'Moins de points'), h('span', {}, 'Plus de points')), slider,
+        h('p', { class: 'muted small' }, 'Refait la découpe sans toucher aux points déjà validés ou modifiés.')))));
+
+  const find = (id) => points.find((p) => p.id === id);
+  const accept = (data) => { ({ points, quality, can_undo: canUndo, sensitivity } = data); slider.value = sensitivity; draw(); };
+
+  function open(point, play = true) {
+    current = point?.id ?? null;
+    if (point) player.show(point.start, point.end, true); else player.show();
+    if (play && point) player.play();
+    draw();
+    list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  const send = attempt(async (action, body = {}, follow = true) => {
+    if (busy) return;
+    busy = true;
+    try {
+      const at = player.time, before = find(current);
+      const data = await api(`videos/${video.id}/points/${action}`, body);
+      if (['flip', 'swap', 'undo', 'split', 'merge', 'add'].includes(action)) player.forget();
+      accept(data);
+      if (!follow) return;
+      const shown = find(data.show) ?? (action === 'undo' ? find(before?.id) ?? points.find((p) => p.end > at) : null);
+      // Même point, mêmes bornes : ne pas relancer la lecture depuis le début.
+      if (shown && shown.id === before?.id && shown.start === before.start && shown.end === before.end) return;
+      open(shown);
+      if (action === 'set' && shown) player.seek('end' in body ? Math.max(shown.start, shown.end - 1.5) : shown.start);
+    } finally { busy = false; }
+  });
+
+  const move = (step) => {
+    const index = points.findIndex((p) => p.id === current);
+    const target = index >= 0 ? points[index + step] : step > 0 ? points.find((p) => p.start > player.time) : points.findLast((p) => p.end < player.time);
+    if (target) open(target);
+  };
+  const choose = (key, value) => { const p = find(current); if (p) send('set', { id: p.id, [key]: p[key] === value ? null : value }); };
+  const validate = async () => {
+    const index = points.findIndex((p) => p.id === current);
+    if (index < 0) return;
+    await send('validate', { id: current }, false);
+    const todo = (p) => p.status === 'propose';
+    open(points.slice(index + 1).find(todo) ?? points.find(todo) ?? points[index]);
+  };
+  const on = (action, extra = {}) => () => current && send(action, { id: current, ...extra });
+
+  const ACTIONS = {
+    Enter: validate,
+    ' ': () => player.toggle(),
+    ArrowLeft: (e) => player.seek(player.time - (e.shiftKey ? 0.1 : 1)),
+    ArrowRight: (e) => player.seek(player.time + (e.shiftKey ? 0.1 : 1)),
+    ArrowUp: () => move(-1),
+    ArrowDown: () => move(1),
+    i: () => current && send('set', { id: current, start: +player.time.toFixed(2) }),
+    o: () => current && send('set', { id: current, end: +player.time.toFixed(2) }),
+    c: () => current && send('split', { id: current, at: +player.time.toFixed(2) }),
+    f: on('merge'),
+    a: () => send('add', { at: +player.time.toFixed(2) }),
+    Backspace: on('delete'),
+    Delete: on('delete'),
+    z: () => canUndo && send('undo'),
+    x: on('flip'),
+    j: on('swap', { side: 'near' }),
+    k: on('swap', { side: 'far' }),
+  };
+  const keys = (e) => {
+    if (e.target.matches('input[type=text], select, textarea') || e.altKey || ((e.metaKey || e.ctrlKey) && e.key !== 'z')) return;
+    // Sur un clavier français, les chiffres demandent Maj : on lit la touche physique.
+    const digit = e.code.match(/^(?:Digit|Numpad)([1-4])$/)?.[1], key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const action = digit ? () => choose('player', +digit) : OUTCOME_KEYS[key] ? () => choose('outcome', OUTCOME_KEYS[key]) : ACTIONS[key];
+    if (!action || (e.repeat && !key.startsWith('Arrow'))) return;
+    e.preventDefault();
+    if (document.activeElement !== document.body) document.activeElement.blur(); // sinon Espace réactive le dernier bouton cliqué
+    action(e);
+  };
+  addEventListener('keydown', keys);
+
+  line.addEventListener('click', (e) => {
+    const box = line.getBoundingClientRect(), t = ((e.clientX - box.left) / box.width) * video.info.duration;
+    const near = points.find((p) => t >= p.start && t <= p.end);
+    if (near) return open(near);
+    open(null);
+    player.seek(t);
+    player.play();
+  });
+  const onTime = player.onTime;
+  player.onTime = (t) => { onTime(t); cursor.style.left = `${(100 * t) / video.info.duration}%`; };
+
+  const tool = (label, key, action, disabled) => h('button', { disabled, onclick: action }, label, h('kbd', {}, key));
+
+  function draw() {
+    const point = find(current), index = points.indexOf(point), names = video.players;
+    const valid = points.filter((p) => p.status === 'valide').length;
+    fill(summary, 
+      h('h2', {}, `${valid} validés sur ${points.length}`),
+      quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
+    fill(list, ...points.map((p, i) => h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
+      h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)),
+      h('span', { class: 'tag', style: { color: p.player ? COLORS[p.player] : 'var(--muted)' } },
+        p.player || p.outcome ? [p.player && names[p.player - 1], OUTCOMES[p.outcome]?.toLowerCase()].filter(Boolean).join(', ') : `${number(p.end - p.start)} s`),
+      h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))));
+    if (!points.length) fill(list, h('p', { class: 'muted', style: { padding: '16px' } }, 'Aucun point trouvé. Pousse la découpe vers « Plus de points », ou ajoute-les avec la touche A.'));
+    fill(line, cursor, ...points.map((p) => h('i', { class: `${p.status === 'valide' ? 'ok' : ''} ${p === point ? 'on' : ''}`,
+      style: { left: `${(100 * p.start) / video.info.duration}%`, width: `${(100 * (p.end - p.start)) / video.info.duration}%` } })));
+    fill(title, h('h2', {}, point ? `Point ${index + 1}` : 'Lecture libre'),
+      h('span', { class: 'muted' }, point ? `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s` : 'Appuie sur A pour ajouter un point ici.'));
+    title.style.marginBottom = '10px';
+
+    const none = !point;
+    panel.style.marginTop = '14px';
+    fill(panel, 
+      h('div', { class: 'stack', style: { gap: '8px' } },
+        h('span', { class: 'muted small' }, 'Qui joue la dernière balle ? Pour une faute, celui qui la commet.'),
+        h('div', { class: 'choices' }, names.map((name, i) => h('button', { disabled: none, style: { '--c': COLORS[i + 1] }, 'aria-pressed': String(point?.player === i + 1), onclick: () => choose('player', i + 1) },
+          h('span', { class: 'who' }, name), h('kbd', {}, i + 1)))),
+        h('div', { class: 'choices three' }, Object.entries(OUTCOME_KEYS).map(([key, value]) => h('button', { disabled: none, 'aria-pressed': String(point?.outcome === value), onclick: () => choose('outcome', value) },
+          h('span', {}, OUTCOMES[value]), h('kbd', {}, key.toUpperCase())))),
+        h('div', { class: 'row' },
+          h('button', { class: 'main', disabled: none, onclick: validate }, point?.status === 'valide' ? 'Validé, point suivant' : 'Valider et passer au suivant', h('kbd', {}, 'Entrée')),
+          tool('Supprimer', '⌫', on('delete'), none), tool('Annuler', 'Z', () => send('undo'), !canUndo))),
+      h('div', { class: 'row tools' },
+        tool('Début ici', 'I', ACTIONS.i, none), tool('Fin ici', 'O', ACTIONS.o, none), tool('Couper ici', 'C', ACTIONS.c, none),
+        tool('Fusionner avec le suivant', 'F', ACTIONS.f, none || index === points.length - 1), tool('Ajouter un point ici', 'A', ACTIONS.a, false)),
+      h('div', { class: 'row tools' },
+        h('span', { class: 'muted small' }, 'Mauvais joueurs ?'),
+        tool('Changement de côté à partir d’ici', 'X', ACTIONS.x, none), tool('Inverser les 2 proches', 'J', ACTIONS.j, none), tool('Inverser les 2 opposés', 'K', ACTIONS.k, none)),
+      h('p', { class: 'muted small' }, h('kbd', {}, 'Espace'), ' lecture, ', h('kbd', {}, '←'), ' ', h('kbd', {}, '→'), ' 1 s (avec Maj : 0,1 s), ', h('kbd', {}, '↑'), ' ', h('kbd', {}, '↓'), ' point précédent ou suivant'));
+  }
+
+  const start = attempt(async () => { accept(await api(`videos/${video.id}/points`)); open(points.find((p) => p.status === 'propose') ?? points[0]); });
+  draw();
+  start();
+  return {
+    update: (_, finished) => finished && (player.forget(), start()),
+    destroy: () => { removeEventListener('keydown', keys); player.destroy(); },
+  };
+}

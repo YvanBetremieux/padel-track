@@ -1,223 +1,157 @@
-"""Détection des 4 joueurs : vidéo annotée, détections en JSONL et vitesse mesurée.
+"""Détection des personnes présentes sur le terrain avec RF-DETR."""
 
-    python -m padel.detect videos/match.mp4 --duration 60
-"""
-
-import argparse
-import json
+import queue
+import threading
 import time
 import warnings
 from collections import Counter
-from dataclasses import asdict
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
-import torch
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
-from padel.video import Box, Writer, content_box, inspect, read_frames
-from padel.zone import Zone, zone_path
+from padel.court import Court
+from padel.video import Box, read_frames, to_rgb
 
 PERSON = 1  # identifiant COCO
-COLORS = {"proche": (255, 210, 0), "oppose": (255, 60, 200), "hors zone": (150, 150, 150)}
-MATCH_S = 90 * 60
+FPS = 6  # images analysées par seconde de vidéo
+THRESHOLD = 0.3  # bas : la position sur le terrain écarte déjà presque tout le reste
 
 
-def pick_device() -> str:
-    if torch.backends.mps.is_available():
-        return "mps"
-    return "cuda" if torch.cuda.is_available() else "cpu"
+def lab(rgb: np.ndarray) -> np.ndarray:
+    """Couleur médiane d'une zone, en Lab (distances proches de la perception)."""
+    c = np.median(rgb.reshape(-1, 3), axis=0) / 255
+    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    xyz = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]]) @ c
+    f = np.cbrt(xyz / [0.9505, 1, 1.089])
+    return np.array([116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])])
 
 
-def load_model(name: str, device: str, half: bool, compiled: bool):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # dizaines d'avertissements de compilation sans conséquence
+def merge(boxes: np.ndarray, scores: np.ndarray, overlap: float = 0.55) -> list[int]:
+    """Garde une seule boîte par personne vue dans les deux vues (la plus sûre)."""
+    kept: list[int] = []
+    area = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+    for i in np.argsort(-scores):
+        for j in kept:
+            w = min(boxes[i, 2], boxes[j, 2]) - max(boxes[i, 0], boxes[j, 0])
+            h = min(boxes[i, 3], boxes[j, 3]) - max(boxes[i, 1], boxes[j, 1])
+            if w > 0 and h > 0 and w * h > overlap * (area[i] + area[j] - w * h):
+                break
+        else:
+            kept.append(int(i))
+    return kept
+
+
+class Detector:
+    def __init__(self, model: str, court: Court, content: Box, device: str | None = None):
+        import torch
+
+        warnings.filterwarnings("ignore")
         from rfdetr import RFDETRNano, RFDETRSmall
 
-        model = {"nano": RFDETRNano, "small": RFDETRSmall}[name](device=device)
-        return model.inference(compile=compiled, dtype=torch.float16 if half else torch.float32)
+        self.court, self.content = court, content
+        self.views = court.views(content)
+        self.note = ""
+        if device is None:
+            device = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
+        build = {"nano": RFDETRNano, "small": RFDETRSmall}[model]
+        try:
+            self._load(build, device)
+        except Exception as error:  # noqa: BLE001 : mieux vaut un calcul lent que rien du tout
+            if device == "cpu":
+                raise
+            self.note = f"{device} indisponible, calcul sur processeur ({type(error).__name__} : {str(error)[:200]})"
+            self._load(build, "cpu")
 
+    def _load(self, build, device: str) -> None:
+        source = build(device=device)
+        self.size = source.model_config.resolution
+        self.model = source.inference(compile=False)
+        self.device = device
+        blank = np.zeros((self.size, self.size, 3), np.uint8)
+        self.model.predict([blank, blank], include_source_image=False)  # premier passage lent, et test du calcul
 
-def find_people(predictor, rgb: np.ndarray, crop: Box, threshold: float) -> tuple[np.ndarray, np.ndarray]:
-    """Boîtes (en pixels de la vidéo) et confiances des personnes vues dans `crop`."""
-    x1, y1, x2, y2 = crop
-    region = np.ascontiguousarray(rgb[y1:y2, x1:x2])
-    found = predictor.predict(region, threshold=threshold, include_source_image=False)
-    people = found.class_id == PERSON
-    return found.xyxy[people] + np.array([x1, y1, x1, y1]), found.confidence[people]
+    def shrink(self, rgb: np.ndarray) -> list[np.ndarray]:
+        """Réduit chaque vue à la taille du modèle, avec lissage : sinon les petits joueurs se dégradent."""
+        return [
+            np.asarray(Image.fromarray(rgb[y1:y2, x1:x2]).resize((self.size,) * 2, Image.Resampling.BILINEAR))
+            for x1, y1, x2, y2 in self.views
+        ]
 
+    def people(self, rgb: np.ndarray, inputs: list[np.ndarray]) -> list[dict]:
+        """Personnes dont les pieds sont sur le terrain, en pixels de la vidéo et en mètres."""
+        boxes, scores = [np.empty((0, 4))], [np.empty(0)]
+        for view, found in zip(self.views, self.model.predict(inputs, threshold=THRESHOLD, include_source_image=False)):
+            x1, y1, x2, y2 = view
+            person = found.class_id == PERSON
+            box = found.xyxy[person] * (np.array([x2 - x1, y2 - y1] * 2) / self.size) + [x1, y1, x1, y1]
+            # Une personne coupée par le bord d'une vue, mais pas par celui de l'image, est entière dans l'autre vue.
+            margin = 3 * (y2 - y1) / self.size
+            cut = (box[:, 3] > y2 - margin) & (y2 < self.content[3] - 2)
+            cut |= (box[:, 0] < x1 + margin) & (x1 > self.content[0] + 2)
+            cut |= (box[:, 2] > x2 - margin) & (x2 < self.content[2] - 2)
+            boxes.append(box[~cut])
+            scores.append(found.confidence[person][~cut])
+        box, score = np.concatenate(boxes), np.concatenate(scores)
+        feet = self.court.to_court(np.c_[(box[:, 0] + box[:, 2]) / 2, box[:, 3]])
+        people = []
+        for i in merge(box, score):
+            x, y = feet[i]
+            if not (-0.8 <= x <= 10.8 and -2.5 <= y <= 20.8):
+                continue
+            x1, y1, x2, y2 = box[i]
+            w, h = x2 - x1, y2 - y1
+            left, right = max(0, int(x1 + 0.32 * w)), int(np.ceil(x2 - 0.32 * w))
+            torso = rgb[max(0, int(y1 + 0.24 * h)) : int(np.ceil(y1 + 0.46 * h)), left:right]
+            people.append({
+                "box": [round(float(v), 1) for v in box[i]],
+                "conf": round(float(score[i]), 3),
+                "x": round(float(x), 2),
+                "y": round(float(y), 2),
+                "lab": [round(float(v), 1) for v in lab(torso)] if torso.size else [0.0, 0.0, 0.0],
+            })  # fmt: skip
+        return people[:8]
 
-def pick_players(boxes: np.ndarray, scores: np.ndarray, zone: Zone) -> list[dict]:
-    """Classe chaque personne : joueur (2 au plus par côté, les plus sûrs) ou hors zone."""
-    people = []
-    kept = Counter()
-    for i in np.argsort(-scores):
-        x1, y1, x2, y2 = boxes[i]
-        foot_x, foot_y = (x1 + x2) / 2, y2
-        # Tolérance proportionnelle à la taille à l'image, donc plus stricte au fond du terrain.
-        on_court = zone.distance(foot_x, foot_y) >= -0.05 * (y2 - y1)
-        side = zone.side(foot_x, foot_y) if on_court else "hors zone"
-        if on_court:
-            if kept[side] == 2:
-                side = "hors zone"
-            else:
-                kept[side] += 1
-        people.append({"side": side, "box": [round(float(v), 1) for v in boxes[i]], "conf": round(float(scores[i]), 3)})
-    return people
+    def run(self, path: Path, start: float, end: float) -> Iterator[tuple[float, list[dict]]]:
+        """Analyse l'intervalle. La lecture se fait en avance dans un fil séparé pendant que le modèle calcule."""
+        self.spent = Counter()
+        ready: queue.Queue = queue.Queue(maxsize=6)
+        stop = threading.Event()
 
+        def put(item) -> None:
+            while not stop.is_set():
+                try:
+                    return ready.put(item, timeout=0.2)
+                except queue.Full:
+                    pass
 
-def annotate(image: np.ndarray, t: float, people: list[dict], zone: Zone, content: Box, font) -> np.ndarray:
-    scale = image.shape[1] / (content[2] - content[0])
+        def read() -> None:
+            try:
+                mark = time.perf_counter()
+                for t, frame in read_frames(path, start, end, FPS):
+                    rgb = to_rgb(frame)
+                    item = t, rgb, self.shrink(rgb)
+                    self.spent["lecture"] += time.perf_counter() - mark
+                    put(item)
+                    mark = time.perf_counter()
+                    if stop.is_set():
+                        return
+                put(None)
+            except Exception as error:  # noqa: BLE001 : relancée dans le fil principal
+                put(error)
 
-    def place(points) -> list[tuple[float, float]]:
-        return [((x - content[0]) * scale, (y - content[1]) * scale) for x, y in points]
-
-    canvas = Image.fromarray(image)
-    draw = ImageDraw.Draw(canvas)
-    outline = place(zone.points)
-    draw.line([*outline, outline[0]], fill=(255, 255, 255), width=1)
-    draw.line([outline[1], outline[4]], fill=(255, 255, 255), width=1)
-    counts = Counter(p["side"] for p in people)
-    for person in people:
-        side, color = person["side"], COLORS[person["side"]]
-        x1, y1, x2, y2 = person["box"]
-        corners = place([(x1, y1), (x2, y2)])
-        draw.rectangle([*corners[0], *corners[1]], outline=color, width=1 if side == "hors zone" else 3)
-        if side != "hors zone":
-            draw.text(corners[0], f"{side} {person['conf']:.2f}", fill=color, font=font, anchor="lb",
-                      stroke_width=2, stroke_fill=(0, 0, 0))
-    status = f"{int(t // 60):02d}:{t % 60:05.2f}   proches {counts['proche']}/2   opposes {counts['oppose']}/2"  # sans accent : absent de la police
-    draw.text((image.shape[1] - 12, 12), status, fill=(255, 255, 255), font=font, anchor="rt",
-              stroke_width=2, stroke_fill=(0, 0, 0))
-    return np.asarray(canvas)
-
-
-def run(video: Path, zone: Zone, predictor, out: Path, *, start: float, duration: float, fps: float | None,
-        threshold: float, width: int = 1280) -> dict:
-    """Analyse l'extrait, écrit la vidéo annotée et les détections, et rend le rapport de mesure."""
-    info = inspect(video)
-    content = content_box(video, info.duration)
-    crop = zone.crop(content)
-    if crop[2] - crop[0] < 32 or crop[3] - crop[1] < 32:
-        raise ValueError("La zone du terrain ne recouvre pas l'image : refais les clics avec padel.zone")
-    height = round(width * (content[3] - content[1]) / (content[2] - content[0]) / 2) * 2
-    font = ImageFont.load_default(size=18)
-
-    spent = Counter()
-    seen = Counter()
-    times: list[float] = []
-    writer = Writer(out / "joueurs.mp4", width, height)
-    began = mark = time.perf_counter()
-
-    def lap(step: str) -> None:
-        nonlocal mark
-        now = time.perf_counter()
-        spent[step] += now - mark
-        mark = now
-
-    with (out / "joueurs.jsonl").open("w") as log:
-        for t, frame in read_frames(video, start, duration, fps):
-            rgb = frame.to_ndarray(format="rgb24")
-            lap("lecture")
-            boxes, scores = find_people(predictor, rgb, crop, threshold)
-            lap("détection")
-            people = pick_players(boxes, scores, zone)
-            log.write(json.dumps({"t": round(t, 4), "people": people}) + "\n")
-            x1, y1, x2, y2 = content
-            small = Image.fromarray(rgb[y1:y2, x1:x2]).resize((width, height), Image.Resampling.BILINEAR, reducing_gap=2)
-            writer.write(t - start, annotate(np.asarray(small), t, people, zone, content, font))
-            lap("vidéo annotée")
-            counts = Counter(p["side"] for p in people)
-            seen["proches"] += counts["proche"] == 2
-            seen["opposés"] += counts["oppose"] == 2
-            seen["coupés"] += crop[1] > content[1] and any(
-                p["side"] != "hors zone" and p["box"][1] <= crop[1] + 2 for p in people)
-            seen["les 4"] += counts["proche"] == 2 and counts["oppose"] == 2
-            times.append(t)
-            if len(times) % 50 == 0:
-                print(f"\r{len(times)} images, {t - start:.0f} s de vidéo", end="", flush=True)
-    writer.close()
-    lap("vidéo annotée")
-    if not times:
-        raise ValueError(f"Aucune image entre {start:g} et {start + duration:g} s")
-
-    total = time.perf_counter() - began
-    # Durée réellement couverte : la vidéo peut être plus courte que `duration`.
-    covered = min(duration, info.duration - start)
-    without_video = total - spent["vidéo annotée"]
-    return {
-        "video": asdict(info),
-        "zone_utile": content,
-        "zone_analysee": crop,
-        "images": len(times),
-        "secondes_de_video": round(covered, 2),
-        "secondes_de_calcul": round(total, 2),
-        "ms_par_image": {step: round(1000 * s / len(times), 1) for step, s in spent.items()},
-        "vitesse_x_temps_reel": round(covered / total, 2),
-        "match_90min_en_minutes": {
-            "avec_video_annotee": round(MATCH_S * total / covered / 60, 1),
-            "sans_video_annotee": round(MATCH_S * without_video / covered / 60, 1),
-        },
-        "pourcentage_images_completes": {k: round(100 * seen[k] / len(times), 1) for k in ("proches", "opposés", "les 4")},
-        "pourcentage_images_joueur_coupe_en_haut": round(100 * seen["coupés"] / len(times), 1),
-    }
-
-
-def show(report: dict) -> None:
-    v = report["video"]
-    print(f"\nVidéo     {v['width']}x{v['height']} {v['codec']}, {v['duration']:.1f} s, "
-          f"{'avec' if v['has_audio'] else 'sans'} son, {v['mean_fps']:.1f} images/s en moyenne "
-          f"(écart médian {v['median_gap_ms']:.0f} ms, max {v['max_gap_ms']:.0f} ms)")
-    print(f"Utile     {report['zone_utile']}   analysé {report['zone_analysee']}")
-    steps = ", ".join(f"{k} {ms} ms" for k, ms in report["ms_par_image"].items())
-    print(f"Vitesse   {report['images']} images en {report['secondes_de_calcul']} s, "
-          f"soit {report['vitesse_x_temps_reel']}x le temps réel ({steps})")
-    match = report["match_90min_en_minutes"]
-    print(f"Match     1h30 estimée à {match['avec_video_annotee']} min, "
-          f"{match['sans_video_annotee']} min sans la vidéo annotée")
-    full = report["pourcentage_images_completes"]
-    print(f"Joueurs   2 proches sur {full['proches']} % des images, 2 opposés sur {full['opposés']} %, "
-          f"les 4 sur {full['les 4']} %")
-    if cut := report["pourcentage_images_joueur_coupe_en_haut"]:
-        print(f"Attention un joueur est coupé par le haut de la partie analysée sur {cut} % des images "
-              "(marge dans Zone.crop)")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Détecte les joueurs et mesure la vitesse.")
-    parser.add_argument("video", type=Path)
-    parser.add_argument("--model", choices=["nano", "small"], default="nano")
-    parser.add_argument("--start", type=float, default=0, help="début, en secondes")
-    parser.add_argument("--duration", type=float, default=60, help="durée, en secondes")
-    parser.add_argument("--fps", type=float, default=10, help="images analysées par seconde, 0 pour toutes")
-    parser.add_argument("--threshold", type=float, default=0.4)
-    parser.add_argument("--device", default=pick_device())
-    parser.add_argument("--half", action="store_true", help="calcul en float16, plus rapide sur GPU")
-    parser.add_argument("--no-compile", action="store_true", help="à essayer si la compilation échoue sur MPS")
-    args = parser.parse_args()
-
-    if not args.video.exists():
-        parser.error(f"vidéo introuvable : {args.video}")
-    zone_file = zone_path(args.video)
-    if not zone_file.exists():
-        parser.error(f"clique d'abord la zone du terrain : python -m padel.zone {args.video}")
-
-    out = zone_file.parent / f"{args.model}{'-half' if args.half else ''}"
-    out.mkdir(parents=True, exist_ok=True)
-    print(f"RF-DETR {args.model} sur {args.device}")
-    began = time.perf_counter()
-    predictor = load_model(args.model, args.device, args.half, not args.no_compile)
-    # Premier passage plus lent : hors mesure.
-    predictor.predict(np.zeros((640, 640, 3), np.uint8), include_source_image=False)
-    print(f"Modèle prêt en {time.perf_counter() - began:.1f} s")
-
-    report = run(args.video, Zone.load(zone_file), predictor, out, start=args.start, duration=args.duration,
-                 fps=args.fps or None, threshold=args.threshold)
-    report = {"modele": args.model, "calcul": args.device, "float16": args.half, "images_par_seconde": args.fps, **report}
-    (out / "rapport.json").write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n")
-    show(report)
-    print(f"Résultats {out}/joueurs.mp4, joueurs.jsonl, rapport.json")
-
-
-if __name__ == "__main__":
-    main()
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        try:
+            while (item := ready.get()) is not None:
+                if isinstance(item, Exception):
+                    raise item
+                t, rgb, inputs = item
+                mark = time.perf_counter()
+                people = self.people(rgb, inputs)
+                self.spent["détection"] += time.perf_counter() - mark
+                yield t, people
+        finally:
+            stop.set()
+            reader.join()

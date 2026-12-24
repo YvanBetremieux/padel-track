@@ -1,0 +1,514 @@
+"""Serveur local : la page web et son API. N'écoute que sur cette machine."""
+
+import csv
+import io
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import numpy as np
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel, Field
+
+from padel import points as pts
+from padel.court import LANDMARKS, MIN_POINTS, fit
+from padel.store import add_job, db, folder, get_video, setup
+from padel.tracks import players_of
+from padel.video import content_box, frame_at, inspect
+
+STATIC = Path(__file__).parent / "static"
+
+
+class Runner:
+    """Lance les tâches une par une, chacune dans son processus."""
+
+    def __init__(self) -> None:
+        self.wake, self.stopping = threading.Event(), False
+        self.process: subprocess.Popen | None = None
+        self.job_id: int | None = None
+
+    def start(self) -> None:
+        with db() as c:
+            # Logiciel fermé ou Mac éteint pendant une tâche : elle reprend là où elle en était.
+            c.execute("UPDATE jobs SET status = 'attente' WHERE status = 'en cours'")
+        self.stopping = False
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopping = True
+        self.wake.set()
+        self._kill()
+        self.thread.join(timeout=10)
+
+    def _kill(self) -> None:
+        if self.process and self.process.poll() is None:
+            os.killpg(self.process.pid, signal.SIGTERM)  # le groupe entier : ffmpeg aussi
+            self.process.wait(timeout=10)
+
+    def pause(self, job_id: int) -> None:
+        with db() as c:
+            c.execute("UPDATE jobs SET status = 'pause' WHERE id = ? AND status IN ('attente', 'en cours')", [job_id])
+        if self.job_id == job_id:
+            self._kill()
+
+    def _loop(self) -> None:
+        while not self.stopping:
+            with db() as c:
+                row = c.execute("SELECT id FROM jobs WHERE status = 'attente' ORDER BY id LIMIT 1").fetchone()
+                if row:
+                    c.execute("UPDATE jobs SET status = 'en cours' WHERE id = ?", [row["id"]])
+            if row is None:
+                self.wake.wait(timeout=2)
+                self.wake.clear()
+                continue
+            self._run(row["id"])
+
+    def _run(self, job_id: int) -> None:
+        self.job_id = job_id
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "padel.worker", str(job_id)],
+            cwd=Path(__file__).resolve().parent.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace", start_new_session=True,
+        )  # fmt: skip
+        if sys.platform == "darwin":  # empêche la mise en veille tant que la tâche tourne
+            subprocess.Popen(["caffeinate", "-i", "-w", str(self.process.pid)])
+        lines = []
+        for line in self.process.stdout:
+            print(f"[tâche {job_id}] {line}", end="", flush=True)
+            lines = [*lines[-60:], line.strip()]
+        code = self.process.wait()
+        self.job_id = None
+        if code and not self.stopping:
+            error = next((x for x in reversed(lines) if x), f"arrêt inattendu ({code})")
+            with db() as c:
+                c.execute(
+                    "UPDATE jobs SET status = 'erreur', message = ? WHERE id = ? AND status = 'en cours'",
+                    [error[:500], job_id],
+                )
+
+
+runner = Runner()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    setup()
+    runner.start()
+    yield
+    runner.stop()
+
+
+app = FastAPI(title="Padel Track", lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    """Refuse les requêtes qu'un autre site ouvert dans le navigateur tenterait d'envoyer ici."""
+    host = request.headers.get("host", "")
+    origin = request.headers.get("origin")
+    if host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost") or origin not in (None, f"http://{host}"):
+        return JSONResponse({"detail": "Accès local uniquement."}, 403)
+    response = await call_next(request)
+    if not request.url.path.endswith("/lecture.mp4"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(pts.BadEdit)
+async def bad_edit(_: Request, error: pts.BadEdit):
+    return JSONResponse({"detail": str(error)}, 400)
+
+
+def find(c, video_id: int) -> dict:
+    video = get_video(c, video_id)
+    if video is None:
+        raise HTTPException(404, "Vidéo inconnue.")
+    return video
+
+
+def job_dict(row) -> dict:
+    job = {**dict(row), "params": json.loads(row["params"])}
+    job["result"] = json.loads(row["result"]) if row["result"] else None
+    return job
+
+
+def describe(c, video_id: int) -> dict:
+    video = find(c, video_id)
+    jobs = c.execute("SELECT * FROM jobs WHERE video_id = ? ORDER BY id DESC LIMIT 20", [video_id])
+    count = dict(c.execute("SELECT status, count(*) FROM points WHERE video_id = ? GROUP BY status", [video_id]))
+    return {
+        **video,
+        "ready": (folder(video_id) / "lecture.mp4").exists(),
+        "analysed": (folder(video_id) / "tracks.npz").exists(),
+        "has_hits": (folder(video_id) / "hits.npy").exists(),
+        "jobs": [job_dict(r) for r in jobs],
+        "points": {"propose": count.get("propose", 0), "valide": count.get("valide", 0)},
+    }
+
+
+# --- Vidéos -----------------------------------------------------------------------------------------
+
+
+class NewVideo(BaseModel):
+    path: str
+
+
+@app.get("/api/videos")
+def list_videos():
+    with db() as c:
+        return [describe(c, r["id"]) for r in c.execute("SELECT id FROM videos ORDER BY id DESC").fetchall()]
+
+
+@app.post("/api/pick")
+def pick():
+    """Fenêtre de choix de fichier du Mac : la vidéo est lue sur place, jamais copiée."""
+    if sys.platform != "darwin":
+        raise HTTPException(501, "Colle le chemin du fichier.")
+    script = ["try", "tell me to activate", "end try",
+              'POSIX path of (choose file with prompt "Choisis la vidéo du match" of type {"public.movie"})']  # fmt: skip
+    done = subprocess.run(["osascript", *(x for line in script for x in ("-e", line))], capture_output=True, text=True)
+    if done.returncode and "-128" not in done.stderr:  # -128 : annulé par l'utilisateur
+        raise HTTPException(500, "Impossible d'ouvrir la fenêtre de choix. Colle le chemin du fichier.")
+    return {"path": done.stdout.strip() or None}
+
+
+@app.post("/api/videos")
+def add_video(body: NewVideo):
+    path = Path(body.path.strip().strip("'\"").replace("\\ ", " ")).expanduser()
+    try:
+        found = path.is_file()
+        if found:
+            path.open("rb").close()
+    except PermissionError:
+        raise HTTPException(
+            403, "macOS bloque l'accès à ce dossier. Autorise le Terminal dans Réglages Système > Confidentialité "
+            "et sécurité > Fichiers et dossiers, ou déplace la vidéo dans le dossier du logiciel.") from None  # fmt: skip
+    if not found:
+        raise HTTPException(400, f"Fichier introuvable : {path}")
+    path = path.resolve()
+    with db() as c:
+        known = c.execute("SELECT id FROM videos WHERE path = ?", [str(path)]).fetchone()
+        if known:
+            return describe(c, known["id"])
+    try:
+        info = inspect(path)
+        content = content_box(path, info["duration"])
+    except (OSError, ValueError) as error:
+        raise HTTPException(400, f"Vidéo illisible : {error}") from None
+    with db() as c:
+        video_id = c.execute(
+            "INSERT INTO videos (name, path, info, content) VALUES (?, ?, ?, ?)",
+            [path.stem, str(path), json.dumps(info), json.dumps(content)],
+        ).lastrowid
+        add_job(c, video_id, "import")
+        result = describe(c, video_id)
+    runner.wake.set()
+    return result
+
+
+@app.get("/api/videos/{video_id}")
+def read_video(video_id: int):
+    with db() as c:
+        return describe(c, video_id)
+
+
+@app.delete("/api/videos/{video_id}")
+def delete_video(video_id: int):
+    """Oublie la vidéo et ses résultats. Le fichier d'origine n'est pas touché."""
+    with db() as c:
+        find(c, video_id)
+        running = [r["id"] for r in c.execute("SELECT id FROM jobs WHERE video_id = ?", [video_id])]
+    for job_id in running:
+        runner.pause(job_id)
+    with db() as c:
+        c.execute("DELETE FROM videos WHERE id = ?", [video_id])
+    shutil.rmtree(folder(video_id), ignore_errors=True)
+    return {}
+
+
+@app.get("/api/videos/{video_id}/lecture.mp4")
+def play(video_id: int):
+    path = folder(video_id) / "lecture.mp4"
+    if not path.exists():
+        raise HTTPException(404, "La version légère n'est pas encore prête.")
+    return FileResponse(path, media_type="video/mp4")
+
+
+def jpeg(image: np.ndarray) -> Response:
+    out = io.BytesIO()
+    Image.fromarray(image).save(out, "JPEG", quality=90)
+    return Response(out.getvalue(), media_type="image/jpeg")
+
+
+@app.get("/api/videos/{video_id}/image.jpg")
+def still(video_id: int, t: float = 0):
+    with db() as c:
+        video = find(c, video_id)
+    try:
+        return jpeg(frame_at(Path(video["path"]), min(t, max(0, video["info"]["duration"] - 1))))
+    except (OSError, ValueError) as error:
+        raise HTTPException(404, f"Image illisible : {error}") from None
+
+
+# --- Terrain ----------------------------------------------------------------------------------------
+
+
+class Clicks(BaseModel):
+    points: dict[str, tuple[float, float]]
+    save: bool = False
+
+
+@app.get("/api/reperes")
+def landmarks():
+    return {"minimum": MIN_POINTS, "points": {k: {"name": n, "x": x, "y": y} for k, (n, x, y) in LANDMARKS.items()}}
+
+
+@app.post("/api/videos/{video_id}/terrain")
+def calibrate(video_id: int, body: Clicks):
+    with db() as c:
+        video = find(c, video_id)
+        if unknown := set(body.points) - set(LANDMARKS):
+            raise HTTPException(400, f"Repère inconnu : {unknown.pop()}")
+        try:
+            court, errors = fit(body.points, tuple(video["content"]))
+        except (ValueError, np.linalg.LinAlgError) as error:
+            raise HTTPException(400, str(error)) from None
+        result = {"points": body.points, "court": court.to_dict(), "errors": errors, "lines": court.lines()}
+        if body.save:
+            c.execute("UPDATE videos SET calibration = ? WHERE id = ?", [json.dumps(result), video_id])
+    return result
+
+
+@app.get("/api/videos/{video_id}/terrain/precedent")
+def previous_court(video_id: int):
+    """Repères de la dernière vidéo calibrée au même format : la caméra est souvent la même."""
+    with db() as c:
+        info = find(c, video_id)["info"]
+        for row in c.execute("SELECT id FROM videos WHERE calibration IS NOT NULL AND id != ? ORDER BY id DESC", [video_id]):
+            other = get_video(c, row["id"])
+            if (other["info"]["width"], other["info"]["height"]) == (info["width"], info["height"]):
+                return {"name": other["name"], "points": other["calibration"]["points"]}
+    return None
+
+
+# --- Analyse et tâches ------------------------------------------------------------------------------
+
+
+class Analysis(BaseModel):
+    model: str = Field("nano", pattern="^(nano|small)$")
+    start: float = Field(0, ge=0)
+    duration: float | None = Field(None, gt=0)
+
+
+@app.post("/api/videos/{video_id}/analyse")
+def analyse(video_id: int, body: Analysis):
+    with db() as c:
+        video = find(c, video_id)
+        if not video["calibration"]:
+            raise HTTPException(400, "Place d'abord les repères du terrain.")
+        busy = "SELECT 1 FROM jobs WHERE video_id = ? AND kind = 'analyse' AND status IN ('attente', 'en cours')"
+        if c.execute(busy, [video_id]).fetchone():
+            raise HTTPException(409, "Une analyse est déjà en cours.")
+        length = video["info"]["duration"]
+        start = min(body.start, max(0, length - 5))
+        end = min(length, start + body.duration) if body.duration else length
+        # Une analyse en pause serait mélangée à la nouvelle.
+        c.execute("DELETE FROM jobs WHERE video_id = ? AND kind = 'analyse' AND status IN ('pause', 'erreur')", [video_id])
+        add_job(c, video_id, "analyse", {"model": body.model, "start": start, "end": end})
+        result = describe(c, video_id)
+    runner.wake.set()
+    return result
+
+
+@app.post("/api/taches/{job_id}/{action}")
+def control(job_id: int, action: str):
+    if action == "pause":
+        runner.pause(job_id)
+    elif action == "reprendre":
+        with db() as c:
+            c.execute("UPDATE jobs SET status = 'attente', message = '' WHERE id = ? AND status IN ('pause', 'erreur')", [job_id])
+        runner.wake.set()
+    elif action == "oublier":
+        with db() as c:
+            c.execute("DELETE FROM jobs WHERE id = ? AND status IN ('pause', 'erreur')", [job_id])
+    else:
+        raise HTTPException(404)
+    return {}
+
+
+@app.get("/api/videos/{video_id}/joueurs")
+def positions(video_id: int, start: float, end: float):
+    """Boîtes (pixels) et positions (mètres) des 4 joueurs, avec leur numéro."""
+    tracks = pts.get_tracks(video_id)
+    if tracks is None:
+        return []
+    with db() as c:
+        points = pts.load(c, video_id, "propose", "valide")
+    default = {"near_team": 1, "near_swap": 0, "far_swap": 0}
+    a, b = np.searchsorted(tracks.t, [start, min(end, start + 120)])
+    out = []
+    for i in range(a, b):
+        t = float(tracks.t[i])
+        # Entre deux points, on garde l'identité du point précédent.
+        point = next((p for p in reversed(points) if p["start"] <= t), points[0] if points else default)
+        who = players_of(point)
+        out.append({"t": round(t, 3), "players": {
+            who[s]: {"box": tracks.box[i, s].round(1).tolist(), "pos": tracks.pos[i, s].round(2).tolist()}
+            for s in range(4) if np.isfinite(tracks.box[i, s, 0])
+        }})  # fmt: skip
+    return out
+
+
+# --- Points, joueurs, stats -------------------------------------------------------------------------
+
+
+def review(c, video_id: int) -> dict:
+    return {
+        "points": pts.load(c, video_id, "propose", "valide"),
+        "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
+        "quality": pts.quality(c, video_id),
+        "sensitivity": find(c, video_id)["sensitivity"],
+    }
+
+
+@app.get("/api/videos/{video_id}/points")
+def read_points(video_id: int):
+    with db() as c:
+        return review(c, video_id)
+
+
+class Edit(BaseModel):
+    model_config = {"extra": "forbid"}
+    id: int | None = None
+    at: float | None = None
+    start: float | None = None
+    end: float | None = None
+    player: int | None = None
+    outcome: str | None = None
+    side: str | None = Field(None, pattern="^(near|far)$")
+
+
+@app.post("/api/videos/{video_id}/points/{action}")
+def edit_points(video_id: int, action: str, body: Edit):
+    with db() as c:
+        find(c, video_id)
+        show = pts.edit(c, video_id, action, body.model_dump(exclude_unset=True))
+        return {**review(c, video_id), "show": show}
+
+
+class Cut(BaseModel):
+    sensitivity: float = Field(ge=-1, le=1)
+
+
+@app.post("/api/videos/{video_id}/decoupe")
+def cut_again(video_id: int, body: Cut):
+    with db() as c:
+        find(c, video_id)
+        pts.segment(c, video_id, body.sensitivity)
+        return review(c, video_id)
+
+
+class Names(BaseModel):
+    players: list[str] = Field(min_length=4, max_length=4)
+
+
+@app.post("/api/videos/{video_id}/noms")
+def rename(video_id: int, body: Names):
+    names = [n.strip()[:40] or f"Joueur {i}" for i, n in enumerate(body.players, 1)]
+    with db() as c:
+        find(c, video_id)
+        c.execute("UPDATE videos SET players = ? WHERE id = ?", [json.dumps(names), video_id])
+    return names
+
+
+@app.get("/api/videos/{video_id}/portrait/{player}.jpg")
+def portrait(video_id: int, player: int):
+    """Vignette du joueur, prise là où il est vu le plus nettement."""
+    tracks = pts.get_tracks(video_id)
+    with db() as c:
+        video, points = find(c, video_id), pts.load(c, video_id, "propose", "valide")
+    best = (0.0, None, None)
+    for point in points if tracks is not None else []:
+        who = players_of(point)
+        if player not in who:
+            break
+        slot = who.index(player)
+        a, b = np.searchsorted(tracks.t, [point["start"], point["end"]])
+        if a == b:
+            continue
+        height = tracks.box[a:b, slot, 3] - tracks.box[a:b, slot, 1]
+        score = np.nan_to_num(tracks.conf[a:b, slot] ** 3 * height)
+        if score.max() > best[0]:
+            i = a + int(score.argmax())
+            best = (float(score.max()), float(tracks.t[i]), tracks.box[i, slot])
+    if best[1] is None:
+        raise HTTPException(404)
+    image = frame_at(Path(video["path"]), best[1])
+    x1, y1, x2, y2 = best[2]
+    pad = 0.08 * (y2 - y1)
+    image = image[max(0, int(y1 - pad)) : int(y2 + pad), max(0, int(x1 - pad)) : int(x2 + pad)]
+    return jpeg(np.ascontiguousarray(image))
+
+
+@app.get("/api/videos/{video_id}/stats")
+def read_stats(video_id: int):
+    with db() as c:
+        find(c, video_id)
+        return pts.stats(c, video_id)
+
+
+@app.get("/api/videos/{video_id}/points.csv")
+def points_csv(video_id: int):
+    out = io.StringIO()
+    # Point-virgule et BOM : s'ouvre directement dans Numbers et Excel en français.
+    sheet = csv.writer(out, delimiter=";")
+    sheet.writerow(["numero", "debut_s", "fin_s", "duree_s", "joueur", "issue"])
+    with db() as c:
+        names = find(c, video_id)["players"]
+        for i, p in enumerate(pts.load(c, video_id, "valide"), 1):
+            times = [f"{v:.2f}".replace(".", ",") for v in (p["start"], p["end"], p["end"] - p["start"])]
+            name = names[p["player"] - 1] if p["player"] else ""
+            sheet.writerow([i, *times, name, pts.OUTCOMES.get(p["outcome"], "")])
+    headers = {"Content-Disposition": f'attachment; filename="points-{video_id}.csv"'}
+    return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
+
+
+class Export(BaseModel):
+    quoi: str = Field(pattern="^(match|joueurs)$")
+    valides: bool = False
+    joueurs: list[int] = [1, 2, 3, 4]
+    issues: list[str] = list(pts.OUTCOMES)
+
+
+@app.post("/api/videos/{video_id}/export")
+def export(video_id: int, body: Export):
+    if not set(body.joueurs) <= {1, 2, 3, 4} or not set(body.issues) <= set(pts.OUTCOMES):
+        raise HTTPException(400, "Choix inconnu.")
+    with db() as c:
+        find(c, video_id)
+        add_job(c, video_id, "export", {**body.model_dump(), "valides": body.valides or body.quoi == "joueurs"})
+        result = describe(c, video_id)
+    runner.wake.set()
+    return result
+
+
+@app.post("/api/videos/{video_id}/ouvrir")
+def reveal(video_id: int):
+    home = folder(video_id) / "export"
+    if sys.platform != "darwin" or not home.exists():
+        raise HTTPException(501, f"Ouvre ce dossier : {home}")
+    subprocess.run(["open", str(home)], check=False)
+    return {}
+
+
+app.mount("/", StaticFiles(directory=STATIC, html=True, check_dir=False))
