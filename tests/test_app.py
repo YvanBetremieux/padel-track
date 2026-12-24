@@ -17,7 +17,7 @@ from padel.tracks import follow
 from padel.video import content_box, inspect, read_frames
 from padel.worker import Job
 from simulate import Camera, Match, Realistic, unhurried, write
-from test_tracks import detections
+from test_tracks import detections, whole
 
 SMALL = Camera(width=640, height=288, bars=(32, 0))
 CLIP = Match(duration=12, rallies=[(2, 6), (8, 11)], side_change=99)
@@ -257,6 +257,51 @@ def test_rhythm_shows_the_pause_between_two_points(client, clip):
     assert pace[playing].mean() > 1.5 * pace[(t > end + 2) & (t < start - 1)].mean()
 
 
+def test_corrections_of_a_match_serve_the_next_one(client, clip, tmp_path):
+    """Un premier match vérifié de bout en bout, puis un second : appris, utilisé, et débrayable."""
+    videos = []
+    for seed in (71, 72):
+        match = Realistic(seed=seed, duration=700)
+        path = tmp_path / f"{seed}.mp4"
+        path.write_bytes(clip.read_bytes())
+        videos.append(video_id := client.post("/api/videos", json={"path": str(path)}).json()["id"])
+        wait(client, video_id)
+        follow(detections(match, seed)).save(store.folder(video_id) / "tracks.npz")
+        with store.db() as c:
+            c.execute("UPDATE videos SET info = json_set(info, '$.duration', 700.0) WHERE id = ?", [video_id])
+            pts.segment(c, video_id, 0)
+            if seed == 71:
+                c.execute("DELETE FROM points")
+                rows = [(video_id, a - 1.5, b + 3, "valide") for a, b in match.rallies]
+                c.executemany("INSERT INTO points (video_id, start, end, status) VALUES (?, ?, ?, ?)", rows)
+    pts.teach(sound=False)
+    url = f"/api/videos/{videos[1]}"
+    before = client.get(f"{url}/points").json()
+    assert before["learning"]["ready"] and before["learning"]["used"] == 0  # rien ne change sans qu'on le demande
+    assert before["learning"]["after"] < before["learning"]["before"]
+    # Un point déjà vérifié garde ce qui avait été proposé, pour mesurer honnêtement la découpe.
+    first = before["points"][0]
+    client.post(f"{url}/points/validate", json={"id": first["id"]})
+    after = client.post(f"{url}/decoupe", json={"sensitivity": 0}).json()
+    assert after["learning"]["used"] == after["learning"]["points"] >= 20
+    assert after["points"][0]["status"] == "valide" and after["points"][0]["end"] == first["end"]
+    assert after["quality"]["trouves"] == 1 and after["quality"]["ecart_moyen_s"] == 0
+    spans = [[(p["start"], p["end"]) for p in x["points"]] for x in (before, after)]
+    assert whole(spans[1], match.rallies) > whole(spans[0], match.rallies)
+    back = client.post(f"{url}/decoupe", json={"sensitivity": 0, "learned": False}).json()
+    assert back["learning"]["used"] == 0 and not back["learning"]["on"]
+    assert [(p["start"], p["end"]) for p in back["points"]] == spans[0]
+
+
+def test_a_new_match_keeps_the_margins_of_the_last_one(client, clip, tmp_path):
+    first = analysed(client, clip)
+    client.post(f"/api/videos/{first}/decoupe", json={"sensitivity": 0, "after": 5})
+    path = tmp_path / "suivant.mp4"
+    path.write_bytes(clip.read_bytes())
+    second = client.post("/api/videos", json={"path": str(path)}).json()["id"]
+    assert client.get(f"/api/videos/{second}/points").json()["margins"]["after"] == 5
+
+
 def test_margins_can_be_chosen(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"
@@ -283,7 +328,8 @@ def test_data_of_an_older_copy_is_found(tmp_path, monkeypatch):
 
 def test_older_database_and_calibration_still_work(tmp_path, monkeypatch, clip):
     monkeypatch.setattr(store, "DATA", tmp_path)
-    old = "\n".join(x for x in store.SCHEMA.splitlines() if "match_start" not in x and "margin_" not in x)
+    recent = ("match_start", "margin_", "learned", "cut_from")
+    old = "\n".join(x for x in store.SCHEMA.splitlines() if not any(name in x for name in recent))
     points = {n: list(SMALL.project([(x, y, 0)])[0]) for n, (x, y) in EXACT.items()}
     saved = json.dumps({"points": {**points, "coin_pg": [40, 280]}})  # repère qui n'existe plus
     with store.db() as c:

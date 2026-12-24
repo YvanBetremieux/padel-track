@@ -6,7 +6,7 @@ const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee' };
 
 export function pointsView(root, video, { refresh }) {
   const player = new Player(video);
-  let points = [], quality = null, canUndo = false, sensitivity = 0, margins = null, rhythm = null, current = null, busy = false;
+  let points = [], quality = null, canUndo = false, sensitivity = 0, margins = null, learning = null, rhythm = null, current = null, busy = false;
 
   const list = h('div', { class: 'panel list' }), line = h('div', { class: 'timeline', role: 'group', 'aria-label': 'Points du match' });
   const cursor = h('b'), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' });
@@ -34,6 +34,30 @@ export function pointsView(root, video, { refresh }) {
     fill(around, pick('before', 'Avant l’engagement'), pick('after', 'Après le point'),
       h('p', { class: 'muted small' }, margins.sound ? 'Le son des frappes aide à trouver le début et la fin.' : 'Pas de son exploitable : la fin des points est moins sûre. Augmente la marge si des points sont coupés.'));
   }
+  const lessons = h('div', { class: 'panel stack' });
+  let waiting = null;
+  function drawLearning() {
+    const l = learning;
+    if (!l) return;
+    const left = l.minimum - l.checked, todo = points.some((p) => p.status === 'propose');
+    const say = (...text) => h('p', { class: 'muted small' }, ...text);
+    fill(lessons, h('h3', {}, 'Apprentissage'),
+      left > 0 ? [
+        h('div', { class: 'bar', role: 'progressbar', 'aria-label': 'Points vérifiés', 'aria-valuenow': l.checked, 'aria-valuemax': l.minimum }, h('i', { style: { width: `${(100 * l.checked) / l.minimum}%` } })),
+        say(`Encore ${left} point${left > 1 ? 's' : ''} à valider, tous matchs confondus, et il apprendra de tes corrections. Vérifie-les à la suite, sans en sauter.`),
+      ] : l.busy ? say(`Il apprend de tes ${l.checked} points validés…`)
+        : !l.ready ? say(l.points ? `Il a essayé avec ${l.points} points, sans faire mieux que la découpe d’office. Il la garde, et réessaiera tous les 5 points validés.` : 'Il apprendra de tes corrections au prochain point validé.')
+        : [
+          say(`Corrections qu’il aurait fallu faire sur tes ${l.points} points validés :`),
+          h('div', { class: 'figures' }, h('div', {}, h('b', {}, number(l.before)), h('span', { class: 'muted small' }, 'd’office')), h('div', {}, h('b', {}, number(l.after)), h('span', { class: 'muted small' }, 'avec ce qu’il a appris'))),
+          say('Chaque point est jugé sans avoir servi à apprendre.'),
+          h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: l.on, onchange: (e) => cut({ learned: e.target.checked }) }), 'L’utiliser pour ce match'),
+          l.on && l.used !== l.points && todo && h('button', { class: l.used ? '' : 'main', onclick: () => cut({}) }, 'Refaire la suite du match'),
+          l.on && l.used > 0 && l.used !== l.points && say(`Découpe actuelle : apprise de ${l.used} points.`),
+        ]);
+    clearTimeout(waiting);
+    if (l.busy) waiting = setTimeout(attempt(async () => { const data = await api(`videos/${video.id}/points`); if (!busy) accept(data); }), 1500);
+  }
   root.append(h('div', { class: 'review' },
     h('div', { class: 'stack' }, summary, list),
     h('div', {}, title, player.el, clip.el, bar, line, begin.el, panel),
@@ -41,10 +65,11 @@ export function pointsView(root, video, { refresh }) {
       h('div', { class: 'panel' }, player.radar),
       h('div', { class: 'panel stack' }, h('h3', {}, 'Découpe automatique'),
         h('div', { class: 'row small muted', style: { 'justify-content': 'space-between' } }, h('span', {}, 'Séparer plus'), h('span', {}, 'Garder plus')), slider, around,
-        h('p', { class: 'muted small' }, 'Deux points dans un extrait : vers « Séparer ». Points coupés ou manquants : vers « Garder ». Ceux déjà validés ou modifiés ne changent pas.')))));
+        h('p', { class: 'muted small' }, 'Deux points dans un extrait : vers « Séparer ». Points coupés ou manquants : vers « Garder ». Ceux déjà validés ou modifiés ne changent pas.')),
+      lessons)));
 
   const find = (id) => points.find((p) => p.id === id);
-  const accept = (data) => { ({ points, quality, can_undo: canUndo, sensitivity, margins } = data); slider.value = sensitivity; drawMargins(); draw(); };
+  const accept = (data) => { ({ points, quality, can_undo: canUndo, sensitivity, margins, learning } = data); slider.value = sensitivity; drawMargins(); drawLearning(); draw(); };
 
   function open(point, play = true) {
     current = point?.id ?? null;
@@ -181,6 +206,6 @@ export function pointsView(root, video, { refresh }) {
   start();
   return {
     update: (_, finished) => { if (finished.includes('analyse')) { player.forget(); start(); } },
-    destroy: () => { removeEventListener('keydown', keys); player.destroy(); },
+    destroy: () => { clearTimeout(waiting); removeEventListener('keydown', keys); player.destroy(); },
   };
 }

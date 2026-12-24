@@ -117,6 +117,7 @@ class Activity:
     """Ce qui distingue le jeu des pauses, sur une grille régulière à partir du début du match."""
 
     grid: np.ndarray  # secondes
+    pos: np.ndarray  # positions lissées des 4 joueurs, en mètres
     score: np.ndarray  # courses des joueurs, plus densité des frappes s'il y a du son
     pace: np.ndarray  # vitesse moyenne des joueurs, en m/s
     hits: np.ndarray | None  # instants des frappes, si le son est exploitable
@@ -131,7 +132,7 @@ def activity(tracks: Tracks, hits: np.ndarray | None, begin: float = 0) -> Activ
     # L'échauffement est retiré avant tout calcul : ses échanges continus fausseraient le seuil du match.
     grid, pos = grid[grid >= begin], pos[grid >= begin]
     if len(grid) < 3 * RATE:
-        return Activity(grid, np.zeros(len(grid)), np.zeros(len(grid)), None)
+        return Activity(grid, pos, np.zeros(len(grid)), np.zeros(len(grid)), None)
     v = speeds(pos)
     known = np.isfinite(v)
     seen = np.maximum(known.sum(1), 1)
@@ -143,7 +144,7 @@ def activity(tracks: Tracks, hits: np.ndarray | None, begin: float = 0) -> Activ
     if sound:
         score = score + _scaled(uniform_filter1d(count, int(3 * RATE)))
     pace = uniform_filter1d(np.where(known, np.minimum(v, 3), 0).sum(1) / seen, 3)
-    return Activity(grid, score, pace, np.sort(hits) if sound else None)
+    return Activity(grid, pos, score, pace, np.sort(hits) if sound else None)
 
 
 def cores(a: Activity, sensitivity: float = 0) -> list[tuple[int, int]]:
@@ -198,14 +199,17 @@ def margins(sound: bool) -> tuple[float, float]:
 
 
 def split_rallies(
-    a: Activity, sensitivity: float = 0, before: float | None = None, after: float | None = None
+    a: Activity, sensitivity: float = 0, around: tuple[float, float] | None = None
 ) -> list[tuple[float, float]]:
     """Découpe en points, de l'engagement à la balle morte.
 
     `sensitivity` va de -1 (sépare plus, quitte à couper ou manquer) à 1 (garde plus, quitte à coller deux points).
     """
-    usual = margins(a.sound)
-    before, after = usual[0] if before is None else before, usual[1] if after is None else after
+    return widen(rallies(a, sensitivity), around or margins(a.sound))
+
+
+def rallies(a: Activity, sensitivity: float = 0) -> list[tuple[float, float]]:
+    """Échanges sans marge, de l'engagement à la dernière balle."""
     spans = []
     for start, end in cores(a, sensitivity):
         # Avant de servir, tout le monde attend presque immobile : le point part de la fin de cette attente.
@@ -215,7 +219,13 @@ def split_rallies(
         opening, closing = float(a.grid[serve]), float(a.grid[min(end, len(a.grid) - 1)])
         if a.sound:
             opening, closing = _to_the_hits(a.hits, opening, closing)
-        spans.append([max(0.0, opening - before), closing + after])
+        spans.append((opening, closing))
+    return spans
+
+
+def widen(spans: list[tuple[float, float]], around: tuple[float, float]) -> list[tuple[float, float]]:
+    """Ajoute les marges avant et après. Deux points trop proches se partagent l'espace."""
+    spans = [[max(0.0, a - around[0]), b + around[1]] for a, b in spans]
     for one, two in zip(spans, spans[1:]):
         if two[0] < one[1]:
             one[1] = two[0] = (one[1] + two[0]) / 2

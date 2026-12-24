@@ -45,7 +45,7 @@ def test_rallies_match_the_truth(seed, sound):
     # Sans le son, un changement de côté au pas de course collé à deux échanges ne peut pas en être séparé.
     match = Match(seed=seed) if sound else unhurried(seed)
     found = activity(follow(detections(match, seed)), match.hits if sound else None)
-    result = compare(split_rallies(found, before=0, after=0), match.rallies)
+    result = compare(split_rallies(found, 0, (0, 0)), match.rallies)
     assert result["trouves"] >= 4, result
     assert result["en_trop"] <= 1, result
 
@@ -79,7 +79,7 @@ def test_the_slider_separates_or_keeps_but_never_glues_everything():
 def test_margins_are_respected_and_points_never_overlap():
     match = Realistic(seed=24, duration=300)
     found = activity(follow(detections(match)), match.hits)
-    short, long = split_rallies(found, 0, 0, 0), split_rallies(found, 0, 7, 7)
+    short, long = split_rallies(found, 0, (0, 0)), split_rallies(found, 0, (7, 7))
     assert len(short) == len(long) and all(a[0] >= b[0] and a[1] <= b[1] for a, b in zip(short, long))
     assert all(a[1] <= b[0] for a, b in zip(long, long[1:]))
 

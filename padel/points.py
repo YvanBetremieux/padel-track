@@ -6,8 +6,9 @@ from functools import lru_cache
 
 import numpy as np
 
-from padel.store import folder, get_video
-from padel.tracks import Activity, Tracks, activity, compare, identify, margins, movement, split_rallies
+from padel import learn
+from padel.store import db, folder, get_video
+from padel.tracks import Activity, Tracks, activity, compare, identify, margins, movement, split_rallies, widen
 
 OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": "Faute provoquée"}
 FIELDS = (
@@ -69,16 +70,57 @@ def get_activity(c: sqlite3.Connection, video_id: int, tracks: Tracks) -> Activi
     return activity(tracks, np.load(sound) if sound.exists() else None, begin)
 
 
-def get_margins(c: sqlite3.Connection, video_id: int) -> dict:
-    """Marges choisies, ou celles d'office, et si le son a servi."""
-    video, tracks = get_video(c, video_id), get_tracks(video_id)
-    sound = tracks is not None and get_activity(c, video_id, tracks).sound
+def around(video: dict, sound: bool) -> tuple[float, float]:
+    """Marges choisies pour ce match, ou celles d'office."""
     before, after = margins(sound)
-    return {
-        "before": before if video["margin_before"] is None else video["margin_before"],
-        "after": after if video["margin_after"] is None else video["margin_after"],
-        "sound": bool(sound),
-    }
+    return (
+        before if video["margin_before"] is None else video["margin_before"],
+        after if video["margin_after"] is None else video["margin_after"],
+    )
+
+
+def propose(c: sqlite3.Connection, video: dict, a: Activity, sensitivity: float) -> tuple[list[tuple[float, float]], int]:
+    """Découpe automatique, et le nombre de points dont elle a appris (0 : découpe d'office)."""
+    known = learned(c, a.sound)
+    if video["learned"] and known["model"]:
+        found = learn.Model.from_dict(known["model"]).rallies(a, sensitivity)
+        return widen(found, around(video, a.sound)), known["points"]
+    return split_rallies(a, sensitivity, around(video, a.sound)), 0
+
+
+def learned(c: sqlite3.Connection, sound: bool) -> dict:
+    row = c.execute("SELECT report FROM learned WHERE sound = ?", [int(sound)]).fetchone()
+    return json.loads(row["report"]) if row else {"points": 0, "seen": 0, "before": None, "after": None, "model": None}
+
+
+def checked(c: sqlite3.Connection) -> int:
+    return c.execute("SELECT count(*) FROM points WHERE status = 'valide'").fetchone()[0]
+
+
+def due(c: sqlite3.Connection, sound: bool, step: int) -> bool:
+    """Y a-t-il au moins `step` points vérifiés de plus, ou de moins, depuis la dernière fois ?"""
+    count = checked(c)
+    return count >= learn.MINIMUM and abs(count - learned(c, sound)["seen"]) >= step
+
+
+def teach(sound: bool) -> None:
+    """Réapprend à partir des points vérifiés des derniers matchs. Sans le son, ceux qui en ont servent aussi."""
+    lessons = []
+    with db() as c:
+        seen = checked(c)
+        for row in c.execute("SELECT id FROM videos ORDER BY id DESC").fetchall():
+            video, tracks = get_video(c, row["id"]), get_tracks(row["id"])
+            if tracks is None or len(lessons) == learn.MATCHES:
+                continue
+            a = get_activity(c, video["id"], tracks)
+            if a.sound and not sound:
+                a = activity(tracks, None, video["match_start"])
+            points = played(c, video["id"])
+            if a.sound == sound and (found := learn.lesson(a, around(video, sound), video["sensitivity"], points)):
+                lessons.append(found)
+    report = learn.learn(lessons) if lessons else {"points": 0, "before": None, "after": None, "model": None}
+    with db() as c:
+        c.execute("INSERT OR REPLACE INTO learned VALUES (?, ?)", [int(sound), json.dumps({**report, "seen": seen})])
 
 
 def segment(c: sqlite3.Connection, video_id: int, sensitivity: float) -> None:
@@ -88,11 +130,13 @@ def segment(c: sqlite3.Connection, video_id: int, sensitivity: float) -> None:
         raise BadEdit("Lance d'abord l'analyse.")
     video = get_video(c, video_id)
     begin, end = video["match_start"], video["info"]["duration"]
-    spans = split_rallies(get_activity(c, video_id, tracks), sensitivity, video["margin_before"], video["margin_after"])
+    spans, cut_from = propose(c, video, get_activity(c, video_id, tracks), sensitivity)
     found = [(max(a, begin), min(b, end)) for a, b in spans]
-    c.execute("UPDATE videos SET sensitivity = ? WHERE id = ?", [sensitivity, video_id])
-    c.execute("DELETE FROM proposals WHERE video_id = ?", [video_id])
-    c.executemany("INSERT INTO proposals VALUES (?, ?, ?)", [(video_id, a, b) for a, b in found])
+    c.execute("UPDATE videos SET sensitivity = ?, cut_from = ? WHERE id = ?", [sensitivity, cut_from, video_id])
+    # La partie vérifiée garde ce qui lui avait été proposé : la découpe ne doit pas être jugée sur ce qu'elle a appris.
+    past = (quality(c, video_id) or {"jusqua": 0})["jusqua"]
+    c.execute("DELETE FROM proposals WHERE video_id = ? AND start >= ?", [video_id, past])
+    c.executemany("INSERT INTO proposals VALUES (?, ?, ?)", [(video_id, a, b) for a, b in found if a >= past])
     c.execute("DELETE FROM points WHERE video_id = ? AND status = 'propose' AND manual = 0", [video_id])
     kept = load(c, video_id)
     for a, b in found:

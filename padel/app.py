@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from padel import points as pts
 from padel.court import EXACT, LANDMARKS, MIN_POINTS, fit, suspect
+from padel.learn import MINIMUM
 from padel.store import add_job, db, folder, get_video, setup
 from padel.tracks import RATE, players_of
 from padel.video import content_box, frame_at, inspect
@@ -97,7 +98,28 @@ class Runner:
                 )
 
 
-runner = Runner()
+class Teacher:
+    """Réapprend la découpe dans un autre processus, pour que la page reste fluide."""
+
+    def __init__(self) -> None:
+        self.process: subprocess.Popen | None = None
+        self.tried = None
+
+    @property
+    def busy(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def look(self, c, sound: bool) -> None:
+        now = (sound, pts.checked(c))
+        if not self.busy and now != self.tried and pts.due(c, sound, 5):
+            self.tried = now  # en cas d'échec, attendre d'autres points plutôt que d'insister
+            self.process = subprocess.Popen(
+                [sys.executable, "-m", "padel.worker", "apprendre", str(int(sound))],
+                cwd=Path(__file__).resolve().parent.parent,
+            )
+
+
+runner, teacher = Runner(), Teacher()
 
 
 @asynccontextmanager
@@ -210,9 +232,11 @@ def add_video(body: NewVideo):
     except (OSError, ValueError) as error:
         raise HTTPException(400, f"Vidéo illisible : {error}") from None
     with db() as c:
+        # Les marges choisies pour le match d'avant valent aussi pour celui-ci.
+        last = c.execute("SELECT margin_before, margin_after FROM videos ORDER BY id DESC LIMIT 1").fetchone()
         video_id = c.execute(
-            "INSERT INTO videos (name, path, info, content) VALUES (?, ?, ?, ?)",
-            [path.stem, str(path), json.dumps(info), json.dumps(content)],
+            "INSERT INTO videos (name, path, info, content, margin_before, margin_after) VALUES (?, ?, ?, ?, ?, ?)",
+            [path.stem, str(path), json.dumps(info), json.dumps(content), *(last or (None, None))],
         ).lastrowid
         add_job(c, video_id, "import")
         result = describe(c, video_id)
@@ -415,12 +439,28 @@ def rhythm(video_id: int):
 
 
 def review(c, video_id: int) -> dict:
+    video, tracks = find(c, video_id), pts.get_tracks(video_id)
+    sound = tracks is not None and pts.get_activity(c, video_id, tracks).sound
+    before, after = pts.around(video, sound)
+    teacher.look(c, sound)
+    known = pts.learned(c, sound)
     return {
         "points": pts.played(c, video_id, "propose", "valide"),
         "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
         "quality": pts.quality(c, video_id),
-        "sensitivity": find(c, video_id)["sensitivity"],
-        "margins": pts.get_margins(c, video_id),
+        "sensitivity": video["sensitivity"],
+        "margins": {"before": before, "after": after, "sound": sound},
+        "learning": {
+            "checked": pts.checked(c),
+            "minimum": MINIMUM,
+            "busy": teacher.busy,
+            "points": known["points"],
+            "before": known["before"],
+            "after": known["after"],
+            "ready": known["model"] is not None,
+            "on": bool(video["learned"]),
+            "used": video["cut_from"],
+        },
     }
 
 
@@ -453,6 +493,7 @@ class Cut(BaseModel):
     sensitivity: float = Field(ge=-1, le=1)
     before: float | None = Field(None, ge=0, le=15)  # secondes gardées avant l'engagement ; None : ne pas changer
     after: float | None = Field(None, ge=0, le=15)
+    learned: bool | None = None  # utiliser ce que les corrections ont appris
 
 
 @app.post("/api/videos/{video_id}/decoupe")
@@ -460,7 +501,7 @@ def cut_again(video_id: int, body: Cut):
     with db() as c:
         find(c, video_id)
         pts.remember(c, video_id)
-        for name, value in (("margin_before", body.before), ("margin_after", body.after)):
+        for name, value in (("margin_before", body.before), ("margin_after", body.after), ("learned", body.learned)):
             if value is not None:
                 c.execute(f"UPDATE videos SET {name} = ? WHERE id = ?", [value, video_id])
         pts.segment(c, video_id, body.sensitivity)

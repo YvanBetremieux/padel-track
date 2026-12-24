@@ -20,7 +20,7 @@ from padel import points as pts
 from padel.audio import hits
 from padel.court import Court
 from padel.store import db, folder, get_video
-from padel.tracks import Activity, Tracks, follow, split_rallies, unfinished
+from padel.tracks import Activity, Tracks, follow, unfinished
 from padel.video import concat, encode
 
 FPS = 6  # comme padel.detect, dont l'import est lent
@@ -116,6 +116,12 @@ class Job:
             tracks = self.follow()
         tracks.save(folder(video_id) / "tracks.npz")
         with db() as c:
+            sound = pts.get_activity(c, video_id, tracks).sound
+            late = pts.due(c, sound, 1)
+        if late:  # que la découpe profite de toutes les corrections faites jusqu'ici
+            self.tell(1, "Apprentissage à partir de tes corrections", force=True)
+            pts.teach(sound)
+        with db() as c:
             pts.segment(c, video_id, self.video["sensitivity"])
             c.execute("DELETE FROM undo WHERE video_id = ?", [video_id])  # annuler ne doit pas vider l'analyse
         speed, count = self.scanned / self.elapsed if self.count else None, self.count
@@ -174,7 +180,8 @@ class Job:
 
     def trim(self, tracks: Tracks, activity: Activity, start: float, end: float) -> tuple[float, float]:
         """Garde l'intervalle demandé et les points qui le touchent, pas les bouts de points voisins."""
-        spans = split_rallies(activity, self.video["sensitivity"], self.video["margin_before"], self.video["margin_after"])
+        with db() as c:
+            spans, _ = pts.propose(c, self.video, activity, self.video["sensitivity"])
         spans = [(a, b) for a, b in spans if a < end and b > start]
         low = max(float(tracks.t[0]), min([start, *(a for a, _ in spans)]))
         high = min(float(tracks.t[-1]) + 1 / FPS, max([end, *(b for _, b in spans)]))
@@ -252,4 +259,7 @@ def stop_with_parent() -> None:
 
 if __name__ == "__main__":
     stop_with_parent()
-    Job(int(sys.argv[1])).run()
+    if sys.argv[1] == "apprendre":
+        pts.teach(sound=sys.argv[2] == "1")
+    else:
+        Job(int(sys.argv[1])).run()

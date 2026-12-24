@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS videos (
     sensitivity REAL NOT NULL DEFAULT 0,
     match_start REAL NOT NULL DEFAULT 0,     -- ce qui précède (échauffement) est ignoré
     margin_before REAL, margin_after REAL,   -- secondes gardées autour des points ; NULL : réglage d'office
+    learned INTEGER NOT NULL DEFAULT 1,      -- utiliser ce que les corrections ont appris
+    cut_from INTEGER NOT NULL DEFAULT 0,     -- nombre de points dont la découpe actuelle a appris
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -37,6 +39,7 @@ CREATE TABLE IF NOT EXISTS frames (
     video_id INTEGER NOT NULL REFERENCES videos ON DELETE CASCADE, t REAL NOT NULL, people TEXT NOT NULL,
     PRIMARY KEY (video_id, t)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS learned (sound INTEGER PRIMARY KEY, report TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS proposals (
     video_id INTEGER NOT NULL REFERENCES videos ON DELETE CASCADE, start REAL NOT NULL, end REAL NOT NULL
 );
@@ -99,7 +102,13 @@ def setup() -> bool:
         c.execute("PRAGMA journal_mode = WAL")
         c.executescript(SCHEMA)
         known = [r["name"] for r in c.execute("PRAGMA table_info(videos)")]
-        for column, kind in [("match_start", "REAL NOT NULL DEFAULT 0"), ("margin_before", "REAL"), ("margin_after", "REAL")]:
+        for column, kind in [
+            ("match_start", "REAL NOT NULL DEFAULT 0"),
+            ("margin_before", "REAL"),
+            ("margin_after", "REAL"),
+            ("learned", "INTEGER NOT NULL DEFAULT 1"),
+            ("cut_from", "INTEGER NOT NULL DEFAULT 0"),
+        ]:
             if column not in known:
                 c.execute(f"ALTER TABLE videos ADD COLUMN {column} {kind}")
         old = c.execute("PRAGMA user_version").fetchone()[0] < CUT
