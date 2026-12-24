@@ -75,7 +75,7 @@ class Job:
 
     def analyse(self) -> dict:
         """Détecte les joueurs image par image, puis fait le suivi et la découpe en points."""
-        from padel.detect import Detector
+        from padel.detect import Detector, downloaded
 
         video_id, p, length = self.video["id"], self.params, self.video["info"]["duration"]
         start, end = p["start"], p["end"]
@@ -84,7 +84,10 @@ class Job:
                 c.execute("DELETE FROM frames WHERE video_id = ?", [video_id])
                 p["commence"] = True
                 c.execute("UPDATE jobs SET params = ? WHERE id = ?", [json.dumps(p), self.id])
-        self.tell(self.progress, "Chargement du modèle (téléchargé la première fois)", force=True)
+        text = "Chargement du modèle"
+        if not downloaded(p["model"]):
+            text = "Téléchargement du modèle (près de 400 Mo), une seule fois. Interrompu, il repart de zéro"
+        self.tell(self.progress, text, force=True)
         court, content = Court.from_dict(self.video["calibration"]["court"]), tuple(self.video["content"])
         detector = Detector(p["model"], court, content)
         self.count, self.scanned, self.elapsed = 0, 0.0, 0.0

@@ -12,6 +12,7 @@ from padel import points as pts
 from padel.app import app, runner
 from padel.audio import hits
 from padel.court import EXACT
+from padel.detect import downloaded
 from padel.tracks import follow
 from padel.video import content_box, inspect, read_frames
 from padel.worker import Job
@@ -236,6 +237,13 @@ def test_a_trial_goes_on_until_the_point_is_over(client, clip, monkeypatch):
     assert len(asked) > 1 and result["debut"] < start and result["fin"] > end
     assert points[0]["start"] <= first[0] + 0.2 and points[0]["end"] >= first[1] - 0.2
     assert points[-1]["start"] <= last[0] + 0.2 and points[-1]["end"] >= last[1] - 0.2
+
+
+def test_download_is_only_announced_when_the_model_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("RF_HOME", str(tmp_path))
+    assert not downloaded("nano")
+    (tmp_path / "rf-detr-nano.pth").touch()
+    assert downloaded("nano") and not downloaded("small")
 
 
 def test_margins_can_be_chosen(client, clip):

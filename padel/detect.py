@@ -43,6 +43,13 @@ def merge(boxes: np.ndarray, scores: np.ndarray, overlap: float = 0.55) -> list[
     return kept
 
 
+def downloaded(model: str) -> bool:
+    """Le modèle est-il déjà sur cette machine ? RF-DETR le garde hors du logiciel, pour toutes ses versions."""
+    from rfdetr.assets import get_model_cache_dir
+
+    return Path(get_model_cache_dir(), f"rf-detr-{model}.pth").exists()
+
+
 class Detector:
     def __init__(self, model: str, court: Court, content: Box, device: str | None = None):
         import torch
