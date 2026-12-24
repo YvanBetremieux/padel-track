@@ -1,23 +1,30 @@
 // Étape 3 : valider les points au clavier.
 import { api, attempt, clock, COLORS, fill, h, number, OUTCOMES } from './base.js';
-import { controls, Player } from './player.js';
+import { controls, matchStart, Player } from './player.js';
 
 const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee' };
 
-export function pointsView(root, video) {
+export function pointsView(root, video, { refresh }) {
   const player = new Player(video);
   let points = [], quality = null, canUndo = false, sensitivity = 0, current = null, busy = false;
 
   const list = h('div', { class: 'panel list' }), line = h('div', { class: 'timeline', role: 'group', 'aria-label': 'Points du match' });
   const cursor = h('b'), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' });
   const bar = controls(player, { bar: false });
+  const begin = matchStart(player, {
+    key: 'M',
+    hint: 'Ouvre le premier vrai point du match, puis clique : l’échauffement sera ignoré.',
+    // Pendant qu'un point défile, c'est tout ce point qui ouvre le match, pas l'instant où l'on appuie.
+    at: () => { const p = find(current), t = player.time; return p && t >= p.start - 0.1 && t <= p.end + 0.1 ? p.start : t; },
+    done: async () => { player.forget(); await start(false); await refresh(); },
+  });
   const slider = h('input', { type: 'range', min: -1, max: 1, step: 0.25, 'aria-label': 'Sensibilité de la découpe', onchange: attempt(async () => {
     accept(await api(`videos/${video.id}/decoupe`, { sensitivity: +slider.value }));
     open(points.find((p) => p.status === 'propose') ?? points[0]);
   }) });
   root.append(h('div', { class: 'review' },
     h('div', { class: 'stack' }, summary, list),
-    h('div', {}, title, player.el, bar, line, panel),
+    h('div', {}, title, player.el, bar, line, begin.el, panel),
     h('div', { class: 'stack' },
       h('div', { class: 'panel' }, player.radar),
       h('div', { class: 'panel stack' }, h('h3', {}, 'Découpe automatique'),
@@ -79,6 +86,7 @@ export function pointsView(root, video) {
     c: () => current && send('split', { id: current, at: +player.time.toFixed(2) }),
     f: on('merge'),
     a: () => send('add', { at: +player.time.toFixed(2) }),
+    m: () => begin.here(),
     Backspace: on('delete'),
     Delete: on('delete'),
     z: () => canUndo && send('undo'),
@@ -122,8 +130,8 @@ export function pointsView(root, video) {
       h('span', { class: 'tag', style: { color: p.player ? COLORS[p.player] : 'var(--muted)' } },
         p.player || p.outcome ? [p.player && names[p.player - 1], OUTCOMES[p.outcome]?.toLowerCase()].filter(Boolean).join(', ') : `${number(p.end - p.start)} s`),
       h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))));
-    if (!points.length) fill(list, h('p', { class: 'muted', style: { padding: '16px' } }, 'Aucun point trouvé. Pousse la découpe vers « Plus de points », ou ajoute-les avec la touche A.'));
-    fill(line, cursor, ...points.map((p) => h('i', { class: `${p.status === 'valide' ? 'ok' : ''} ${p === point ? 'on' : ''}`,
+    if (!points.length) fill(list, h('p', { class: 'muted', style: { padding: '16px' } }, video.match_start ? `Aucun point trouvé après le début du match (${clock(video.match_start)}). Si l’analyse s’arrête avant, relance-la dans l’onglet Analyse.` : 'Aucun point trouvé. Pousse la découpe vers « Plus de points », ou ajoute-les avec la touche A.'));
+    fill(line, cursor, h('i', { class: 'before', title: 'Avant le début du match', style: { left: 0, width: `${(100 * video.match_start) / video.info.duration}%` } }), ...points.map((p) => h('i', { class: `${p.status === 'valide' ? 'ok' : ''} ${p === point ? 'on' : ''}`,
       style: { left: `${(100 * p.start) / video.info.duration}%`, width: `${(100 * (p.end - p.start)) / video.info.duration}%` } })));
     fill(title, h('h2', {}, point ? `Point ${index + 1}` : 'Lecture libre'),
       h('span', { class: 'muted' }, point ? `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s` : 'Appuie sur A pour ajouter un point ici.'));
@@ -150,7 +158,7 @@ export function pointsView(root, video) {
       h('p', { class: 'muted small' }, h('kbd', {}, 'Espace'), ' lecture, ', h('kbd', {}, '←'), ' ', h('kbd', {}, '→'), ' 1 s (avec Maj : 0,1 s), ', h('kbd', {}, '↑'), ' ', h('kbd', {}, '↓'), ' point précédent ou suivant'));
   }
 
-  const start = attempt(async () => { accept(await api(`videos/${video.id}/points`)); open(points.find((p) => p.status === 'propose') ?? points[0]); });
+  const start = attempt(async (play = true) => { accept(await api(`videos/${video.id}/points`)); open(points.find((p) => p.status === 'propose') ?? points[0], play); });
   draw();
   start();
   return {

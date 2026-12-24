@@ -108,9 +108,13 @@ def _otsu(x: np.ndarray) -> float:
     return float((s[best] + s[best + 1]) / 2)
 
 
-def activity(tracks: Tracks, hits: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
-    """Indice d'activité au cours du temps : mouvement des joueurs, et densité de frappes s'il y a du son."""
+def activity(tracks: Tracks, hits: np.ndarray | None, begin: float = 0) -> tuple[np.ndarray, np.ndarray]:
+    """Indice d'activité à partir de `begin` : mouvement des joueurs, et densité de frappes s'il y a du son."""
     grid, pos = smooth(tracks)
+    # L'échauffement est retiré avant tout calcul : ses échanges continus fausseraient le seuil du match.
+    grid, pos = grid[grid >= begin], pos[grid >= begin]
+    if len(grid) < 3 * RATE:
+        return grid, np.zeros(len(grid))
     v = speeds(pos)
     known = np.isfinite(v)
     mean = np.where(known, v, 0).sum(1) / np.maximum(known.sum(1), 1)

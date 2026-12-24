@@ -20,7 +20,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from padel import points as pts
-from padel.court import LANDMARKS, MIN_POINTS, fit
+from padel.court import EXACT, LANDMARKS, MIN_POINTS, fit, suspect
 from padel.store import add_job, db, folder, get_video, setup
 from padel.tracks import players_of
 from padel.video import content_box, frame_at, inspect
@@ -145,14 +145,14 @@ def job_dict(row) -> dict:
 def describe(c, video_id: int) -> dict:
     video = find(c, video_id)
     jobs = c.execute("SELECT * FROM jobs WHERE video_id = ? ORDER BY id DESC LIMIT 20", [video_id])
-    count = dict(c.execute("SELECT status, count(*) FROM points WHERE video_id = ? GROUP BY status", [video_id]))
+    statuses = [p["status"] for p in pts.played(c, video_id)]
     return {
         **video,
         "ready": (folder(video_id) / "lecture.mp4").exists(),
         "analysed": (folder(video_id) / "tracks.npz").exists(),
         "has_hits": (folder(video_id) / "hits.npy").exists(),
         "jobs": [job_dict(r) for r in jobs],
-        "points": {"propose": count.get("propose", 0), "valide": count.get("valide", 0)},
+        "points": {s: statuses.count(s) for s in ("propose", "valide")},
     }
 
 
@@ -270,7 +270,8 @@ class Clicks(BaseModel):
 
 @app.get("/api/reperes")
 def landmarks():
-    return {"minimum": MIN_POINTS, "points": {k: {"name": n, "x": x, "y": y} for k, (n, x, y) in LANDMARKS.items()}}
+    points = {k: {"name": n, "hint": hint, "x": x, "y": y} for k, (n, hint, x, y) in LANDMARKS.items()}
+    return {"minimum": MIN_POINTS, "points": points}
 
 
 @app.post("/api/videos/{video_id}/terrain")
@@ -281,9 +282,10 @@ def calibrate(video_id: int, body: Clicks):
             raise HTTPException(400, f"Repère inconnu : {unknown.pop()}")
         try:
             court, errors = fit(body.points, tuple(video["content"]))
+            wrong = suspect(body.points, tuple(video["content"]), errors)
         except (ValueError, np.linalg.LinAlgError) as error:
             raise HTTPException(400, str(error)) from None
-        result = {"points": body.points, "court": court.to_dict(), "errors": errors, "lines": court.lines()}
+        result = {"points": body.points, "court": court.to_dict(), "errors": errors, "suspect": wrong, "lines": court.lines()}
         if body.save:
             c.execute("UPDATE videos SET calibration = ? WHERE id = ?", [json.dumps(result), video_id])
     return result
@@ -297,8 +299,27 @@ def previous_court(video_id: int):
         for row in c.execute("SELECT id FROM videos WHERE calibration IS NOT NULL AND id != ? ORDER BY id DESC", [video_id]):
             other = get_video(c, row["id"])
             if (other["info"]["width"], other["info"]["height"]) == (info["width"], info["height"]):
-                return {"name": other["name"], "points": other["calibration"]["points"]}
+                points = {k: p for k, p in other["calibration"]["points"].items() if k in LANDMARKS}
+                if len(EXACT.keys() & points) >= MIN_POINTS:
+                    return {"name": other["name"], "points": points}
     return None
+
+
+class MatchStart(BaseModel):
+    t: float = Field(ge=0)
+
+
+@app.post("/api/videos/{video_id}/debut")
+def set_match_start(video_id: int, body: MatchStart):
+    """Début du match : l'échauffement qui précède n'est ni analysé, ni découpé, ni exporté. 0 pour l'effacer."""
+    with db() as c:
+        video = find(c, video_id)
+        if body.t > video["info"]["duration"] - 5:
+            raise HTTPException(400, "Le match ne peut pas commencer à la toute fin de la vidéo.")
+        c.execute("UPDATE videos SET match_start = ? WHERE id = ?", [round(body.t, 2), video_id])
+        if pts.get_tracks(video_id) is not None:
+            pts.segment(c, video_id, video["sensitivity"])
+        return describe(c, video_id)
 
 
 # --- Analyse et tâches ------------------------------------------------------------------------------
@@ -320,11 +341,11 @@ def analyse(video_id: int, body: Analysis):
         if c.execute(busy, [video_id]).fetchone():
             raise HTTPException(409, "Une analyse est déjà en cours.")
         length = video["info"]["duration"]
-        start = min(body.start, max(0, length - 5))
+        start = min(max(body.start, video["match_start"]), max(0, length - 5))
         end = min(length, start + body.duration) if body.duration else length
         # Une analyse en pause serait mélangée à la nouvelle.
         c.execute("DELETE FROM jobs WHERE video_id = ? AND kind = 'analyse' AND status IN ('pause', 'erreur')", [video_id])
-        add_job(c, video_id, "analyse", {"model": body.model, "start": start, "end": end})
+        add_job(c, video_id, "analyse", {"model": body.model, "start": start, "end": end, "entier": body.duration is None})
         result = describe(c, video_id)
     runner.wake.set()
     return result
@@ -353,7 +374,7 @@ def positions(video_id: int, start: float, end: float):
     if tracks is None:
         return []
     with db() as c:
-        points = pts.load(c, video_id, "propose", "valide")
+        points = pts.played(c, video_id, "propose", "valide")
     default = {"near_team": 1, "near_swap": 0, "far_swap": 0}
     a, b = np.searchsorted(tracks.t, [start, min(end, start + 120)])
     out = []
@@ -374,7 +395,7 @@ def positions(video_id: int, start: float, end: float):
 
 def review(c, video_id: int) -> dict:
     return {
-        "points": pts.load(c, video_id, "propose", "valide"),
+        "points": pts.played(c, video_id, "propose", "valide"),
         "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
         "quality": pts.quality(c, video_id),
         "sensitivity": find(c, video_id)["sensitivity"],
@@ -414,6 +435,7 @@ class Cut(BaseModel):
 def cut_again(video_id: int, body: Cut):
     with db() as c:
         find(c, video_id)
+        pts.remember(c, video_id)
         pts.segment(c, video_id, body.sensitivity)
         return review(c, video_id)
 
@@ -436,7 +458,7 @@ def portrait(video_id: int, player: int):
     """Vignette du joueur, prise là où il est vu le plus nettement."""
     tracks = pts.get_tracks(video_id)
     with db() as c:
-        video, points = find(c, video_id), pts.load(c, video_id, "propose", "valide")
+        video, points = find(c, video_id), pts.played(c, video_id, "propose", "valide")
     best = (0.0, None, None)
     for point in points if tracks is not None else []:
         who = players_of(point)
@@ -475,7 +497,7 @@ def points_csv(video_id: int):
     sheet.writerow(["numero", "debut_s", "fin_s", "duree_s", "joueur", "issue"])
     with db() as c:
         names = find(c, video_id)["players"]
-        for i, p in enumerate(pts.load(c, video_id, "valide"), 1):
+        for i, p in enumerate(pts.played(c, video_id, "valide"), 1):
             times = [f"{v:.2f}".replace(".", ",") for v in (p["start"], p["end"], p["end"] - p["start"])]
             name = names[p["player"] - 1] if p["player"] else ""
             sheet.writerow([i, *times, name, pts.OUTCOMES.get(p["outcome"], "")])

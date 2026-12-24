@@ -1,5 +1,6 @@
 """API de bout en bout, sans le modèle : les positions viennent du match simulé."""
 
+import json
 import time
 
 import numpy as np
@@ -8,9 +9,9 @@ from fastapi.testclient import TestClient
 
 import padel.store as store
 from padel import points as pts
-from padel.app import app
+from padel.app import app, runner
 from padel.audio import hits
-from padel.court import LANDMARKS
+from padel.court import EXACT
 from padel.tracks import follow
 from padel.video import content_box, inspect, read_frames
 from simulate import Camera, Match, write
@@ -109,7 +110,7 @@ def test_calibration_needed_then_saved(client, clip):
     video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
     assert client.post(f"/api/videos/{video_id}/analyse", json={}).status_code == 400
     x1, y1, x2, y2 = SMALL.content
-    spots = {n: SMALL.project([(x, y, 0)])[0] for n, (_, x, y) in LANDMARKS.items()}
+    spots = {n: SMALL.project([(x, y, 0)])[0] for n, (x, y) in EXACT.items()}
     points = {n: list(p) for n, p in spots.items() if x1 <= p[0] <= x2 and y1 <= p[1] <= y2}
     few = client.post(f"/api/videos/{video_id}/terrain", json={"points": dict(list(points.items())[:3])})
     assert few.status_code == 400
@@ -157,6 +158,60 @@ def test_review_edit_undo_and_stats(client, clip):
     assert {first, start[1]["id"], third["id"]} <= {p["id"] for p in again}
     spans = sorted((p["start"], p["end"]) for p in again)
     assert all(b[0] >= a[1] - 2 for a, b in zip(spans, spans[1:]))
+
+
+def test_match_start_sets_the_warm_up_aside(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    before = client.get(f"{url}/points").json()["points"]
+    client.post(f"{url}/points/validate", json={"id": before[0]["id"]})  # validé, puis reconnu comme échauffement
+    begin = before[1]["end"] + 0.5
+
+    video = client.post(f"{url}/debut", json={"t": begin}).json()
+    after = client.get(f"{url}/points").json()["points"]
+    assert video["match_start"] == pytest.approx(begin, abs=0.01)
+    assert len(after) == len(before) - 2 == video["points"]["propose"] and video["points"]["valide"] == 0
+    assert min(p["start"] for p in after) >= begin
+    assert client.get(f"{url}/stats").json()["points"] == 0
+    assert client.post(f"{url}/points/add", json={"at": 1}).status_code == 400
+
+    # Une correction non validée survit à un nouveau début, et effacer le début fait tout revenir.
+    client.post(f"{url}/points/set", json={"id": after[0]["id"], "player": 2})
+    client.post(f"{url}/debut", json={"t": 0})
+    back = client.get(f"{url}/points").json()["points"]
+    assert len(back) == len(before) and back[0]["status"] == "valide"
+    assert [p["player"] for p in back if p["id"] == after[0]["id"]] == [2]
+    assert client.post(f"{url}/debut", json={"t": 99}).status_code == 400
+
+
+def test_analysis_begins_with_the_match(client, clip):
+    video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
+    wait(client, video_id)
+    with store.db() as c:
+        c.execute("UPDATE videos SET calibration = ? WHERE id = ?", [json.dumps({"points": {}}), video_id])
+    runner.stop()  # seuls les réglages de la tâche comptent ici
+    client.post(f"/api/videos/{video_id}/debut", json={"t": 4})
+    for body, expected in [({}, (4, True)), ({"start": 1, "duration": 3}, (4, False)), ({"start": 5, "duration": 3}, (5, False))]:
+        params = client.post(f"/api/videos/{video_id}/analyse", json=body).json()["jobs"][0]["params"]
+        assert (params["start"], params["entier"]) == expected
+        with store.db() as c:
+            c.execute("DELETE FROM jobs WHERE kind = 'analyse'")
+
+
+def test_older_database_and_calibration_still_work(tmp_path, monkeypatch, clip):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    old = store.SCHEMA.replace(next(x for x in store.SCHEMA.splitlines() if "match_start" in x) + "\n", "")
+    assert "match_start" not in old
+    points = {n: list(SMALL.project([(x, y, 0)])[0]) for n, (x, y) in EXACT.items()}
+    saved = json.dumps({"points": {**points, "coin_pg": [40, 280]}})  # repère qui n'existe plus
+    with store.db() as c:
+        c.executescript(old)
+        for name, calibration in [("a.mp4", saved), ("b.mp4", None)]:
+            c.execute("INSERT INTO videos (name, path, info, content, calibration) VALUES (?, ?, ?, '[0,0,9,9]', ?)",
+                      [name, name, json.dumps({"width": 640, "height": 288, "duration": 60}), calibration])  # fmt: skip
+    with TestClient(app, base_url="http://127.0.0.1:8765") as c:
+        assert [v["match_start"] for v in c.get("/api/videos").json()] == [0, 0]
+        assert c.get("/api/videos/2/terrain/precedent").json()["points"].keys() == EXACT.keys()
 
 
 def test_flip_applies_from_here_on(client, clip):

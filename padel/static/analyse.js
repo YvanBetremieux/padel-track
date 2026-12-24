@@ -1,6 +1,6 @@
 // Étape 2 : essai sur 1 minute (vitesse et qualité), puis match entier.
 import { activeJob, api, attempt, clock, COLORS, fill, h, long, number, toast } from './base.js';
-import { controls, Player } from './player.js';
+import { controls, matchStart, Player } from './player.js';
 
 export function analyseView(root, video, { refresh, go }) {
   let player = null, model = 'nano';
@@ -8,13 +8,15 @@ export function analyseView(root, video, { refresh, go }) {
   root.append(h('div', { class: 'split' }, left, right), below);
 
   const launch = (body) => attempt(async () => {
-    const result = last(), whole = result && result.fin - result.debut >= video.info.duration - 6;
+    const whole = last() && full(last());
     if (whole && !confirm(`${body.duration ? 'Cet essai d’une minute remplacera l’analyse du match entier' : 'Le match entier est déjà analysé. Recommencer'} ? Seuls les points déjà validés ou modifiés à la main sont conservés.`)) return;
     await api(`videos/${video.id}/analyse`, { model, ...body });
     toast('Analyse lancée.');
     await refresh();
   });
 
+  // « entier » manque aux analyses faites avant l'ajout du début de match.
+  const full = (result) => result.entier ?? result.fin - result.debut >= video.info.duration - 6;
   const last = () => video.jobs.find((j) => j.kind === 'analyse' && j.status === 'fini')?.result;
 
   function stage() {
@@ -26,15 +28,16 @@ export function analyseView(root, video, { refresh, go }) {
     }
     player = new Player(video);
     const result = last();
-    fill(left, player.el, controls(player));
-    player.show(result ? result.debut : 0, result ? result.fin : video.info.duration);
+    const start = matchStart(player, { hint: 'Place le lecteur au premier service, puis clique : l’échauffement sera ignoré.', done: async () => { await refresh(); people(); } });
+    fill(left, player.el, controls(player), start.el);
+    player.show(result ? Math.max(result.debut, video.match_start) : video.match_start, result ? result.fin : video.info.duration);
     if (!result) player.range = null;
   }
 
   function side() {
     const busy = ['attente', 'en cours'].includes(activeJob(video, 'analyse')?.status), result = last();
-    const partial = result && result.fin - result.debut < video.info.duration - 6;
-    const from = () => Math.min(player?.time ?? 0, Math.max(0, video.info.duration - 60));
+    const partial = result && !full(result), late = result && !partial && result.debut > video.match_start + 1;
+    const from = () => Math.min(Math.max(player?.time ?? 0, video.match_start), Math.max(0, video.info.duration - 60));
     fill(right, 
       h('div', { class: 'panel stack' },
         h('h2', {}, 'Rechercher les joueurs'),
@@ -42,7 +45,7 @@ export function analyseView(root, video, { refresh, go }) {
           h('label', { class: 'check' }, h('input', { type: 'radio', name: 'model', checked: model === key, onchange: () => (model = key) }),
             h('span', {}, `${name} `, h('span', { class: 'muted small' }, note)))),
         h('button', { class: result ? '' : 'main', disabled: busy || !video.ready, onclick: () => launch({ start: from(), duration: 60 })() }, 'Essayer sur 1 minute'),
-        h('p', { class: 'muted small' }, 'L’essai part de l’instant affiché dans le lecteur : choisis un moment de jeu.'),
+        h('p', { class: 'muted small' }, 'L’essai part de l’instant affiché dans le lecteur, jamais avant le début du match : choisis un moment de jeu.'),
         h('button', { class: result ? 'main' : '', disabled: busy, onclick: launch({}) }, 'Analyser tout le match'),
         h('p', { class: 'muted small' }, 'Tu peux fermer la page pendant l’analyse. Si le logiciel s’arrête, elle reprend où elle en était.')),
       result && h('div', { class: 'panel stack' },
@@ -53,6 +56,7 @@ export function analyseView(root, video, { refresh, go }) {
         h('p', { class: 'small' }, `Les 2 proches : ${number(result.proches)} %. Les 2 opposés : ${number(result.opposes)} %.`),
         h('p', { class: 'muted small' }, `${result.modele === 'nano' ? 'Nano' : 'Small'} sur ${{ mps: 'la puce graphique du Mac', cuda: 'la carte graphique', cpu: 'le processeur' }[result.calcul]}`,
           result.vitesse ? `, ${number(result.vitesse, 1)}× le temps réel. Par image : ${Object.entries(result.ms_par_image).map(([k, v]) => `${k} ${number(v)} ms`).join(', ')}.` : '.'),
+        late && h('p', { class: 'warn small' }, `Cette analyse commence à ${clock(result.debut)}, après le début du match. Relance-la pour avoir les premiers points.`),
         result.note && h('p', { class: 'warn small' }, result.note),
         h('button', { onclick: () => go(video.id, 'points') }, 'Voir les points trouvés')));
   }
@@ -65,7 +69,7 @@ export function analyseView(root, video, { refresh, go }) {
     }) }));
     fill(below, h('div', { class: 'panel stack' },
       h('h2', {}, 'Qui est qui ?'),
-      h('p', { class: 'muted' }, 'Joueurs 1 et 2 : l’équipe côté caméra au début de l’extrait analysé. Joueurs 3 et 4 : l’équipe d’en face.'),
+      h('p', { class: 'muted' }, 'Joueurs 1 et 2 : l’équipe côté caméra au premier point. Joueurs 3 et 4 : l’équipe d’en face.'),
       h('div', { class: 'people' }, inputs.map((input, i) => h('div', { class: 'person', style: { '--c': COLORS[i + 1] } },
         h('img', { src: `/api/videos/${video.id}/portrait/${i + 1}.jpg?${Date.now()}`, alt: `Joueur ${i + 1}`, onerror: (e) => (e.target.style.visibility = 'hidden') }), input)))));
   }

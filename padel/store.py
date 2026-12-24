@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS videos (
     info TEXT NOT NULL, content TEXT NOT NULL, calibration TEXT,
     players TEXT NOT NULL DEFAULT '["Joueur 1", "Joueur 2", "Joueur 3", "Joueur 4"]',
     sensitivity REAL NOT NULL DEFAULT 0,
+    match_start REAL NOT NULL DEFAULT 0,     -- ce qui précède (échauffement) est ignoré
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -64,6 +65,9 @@ def setup() -> None:
     with db() as c:
         c.execute("PRAGMA journal_mode = WAL")
         c.executescript(SCHEMA)
+        # Bases créées avant l'ajout du début de match.
+        if "match_start" not in [r["name"] for r in c.execute("PRAGMA table_info(videos)")]:
+            c.execute("ALTER TABLE videos ADD COLUMN match_start REAL NOT NULL DEFAULT 0")
 
 
 def folder(video_id: int) -> Path:

@@ -120,12 +120,13 @@ class Job:
         return {
             "debut": start,
             "fin": end,
+            "entier": p.get("entier", False),
             "modele": p["model"],
             "calcul": detector.device,
             "note": detector.note,
             "images": count,
             "vitesse": round(speed, 2) if speed else None,
-            "match_entier_s": round(self.video["info"]["duration"] / speed) if speed else None,
+            "match_entier_s": round((self.video["info"]["duration"] - self.video["match_start"]) / speed) if speed else None,
             "ms_par_image": {k: round(1000 * v / max(count, 1), 1) for k, v in detector.spent.items()},
             "proches": round(100 * float(seen[:, :2].all(1).mean()), 1),
             "opposes": round(100 * float(seen[:, 2:].all(1).mean()), 1),
@@ -136,7 +137,7 @@ class Job:
         """Match sans les pauses, ou clips par joueur avec un montage chacun."""
         video, p = self.video, self.params
         with db() as c:
-            points = pts.load(c, video["id"], "valide", *([] if p["valides"] else ["propose"]))
+            points = pts.played(c, video["id"], "valide", *([] if p["valides"] else ["propose"]))
         home = folder(video["id"]) / "export"
         groups: dict[str, list[tuple[dict, str]]] = {}
         if p["quoi"] == "match":

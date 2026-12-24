@@ -3,8 +3,8 @@ import { api, attempt, fill, h, toast } from './base.js';
 
 export function courtView(root, video, { go }) {
   const [x1, y1, x2, y2] = video.content, W = x2 - x1, H = y2 - y1, R = W / 170;
-  const placed = { ...(video.calibration?.points ?? {}) }, skipped = new Set();
-  let marks = {}, minimum = 6, target = null, fit = video.calibration, instant = Math.min(20, video.info.duration / 4), wait, turn = 0;
+  const placed = {}, skipped = new Set();
+  let marks = {}, minimum = 6, target = null, fit = null, instant = Math.min(20, video.info.duration / 4), wait, turn = 0;
 
   const image = h('image', { x: 0, y: 0, width: video.info.width, height: video.info.height });
   const lines = h('g', { fill: 'none', stroke: '#d7f24a', 'stroke-width': R / 3, 'pointer-events': 'none' });
@@ -16,6 +16,7 @@ export function courtView(root, video, { go }) {
   root.append(h('div', { class: 'split' }, stage, side));
 
   const pixel = (e) => { const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()); return [p.x, p.y]; };
+  const exact = () => Object.keys(placed).filter((id) => marks[id].y !== null).length; // les bords ne comptent pas dans le minimum
   const next = () => Object.keys(marks).find((id) => !placed[id] && !skipped.has(id)) ?? null;
 
   function load(t) {
@@ -54,7 +55,7 @@ export function courtView(root, video, { go }) {
     const mine = ++turn;
     wait = setTimeout(async () => {
       let result = null;
-      if (Object.keys(placed).length >= minimum) {
+      if (exact() >= minimum) {
         try { result = await api(`videos/${video.id}/terrain`, { points: placed }); } catch (error) { result = { error: error.message }; }
       }
       if (mine === turn) { fit = result; draw(); }
@@ -65,14 +66,10 @@ export function courtView(root, video, { go }) {
     fill(lines, ...Object.values(fit?.lines ?? {}).map((l) => h('polyline', { points: l.map((p) => p.join()).join(' ') })));
     fill(dots, ...Object.entries(placed).map(([id, [x, y]]) => h('g', {},
       h('circle', { cx: x, cy: y, r: R * 1.6, fill: 'transparent', 'data-id': id }),
-      h('circle', { cx: x, cy: y, r: R * 0.55, fill: id === worst()?.[0] ? '#ff7b72' : '#fff', stroke: '#101418', 'stroke-width': R / 5, 'pointer-events': 'none' }))));
+      h('circle', { cx: x, cy: y, r: R * 0.55, fill: id === fit?.suspect ? '#ff7b72' : '#fff', stroke: '#101418', 'stroke-width': R / 5, 'pointer-events': 'none' }))));
     panel();
   }
 
-  const worst = () => {
-    const list = Object.entries(fit?.errors ?? {}).sort((a, b) => b[1] - a[1]);
-    return list[0]?.[1] > W / 110 ? list[0] : null;
-  };
 
   function plan() {
     const at = (x, y) => [x * 16 + 15, (20 - y) * 16 + 15];
@@ -80,8 +77,9 @@ export function courtView(root, video, { go }) {
     return h('svg', { class: 'plan', viewBox: '0 0 190 350', role: 'group', 'aria-label': 'Repères du terrain vus de dessus' },
       h('rect', { x: 15, y: 15, width: 160, height: 320, fill: '#1d4f91', stroke: '#fff', 'stroke-width': 2 }),
       seg([0, 3.05], [10, 3.05]), seg([0, 16.95], [10, 16.95]), seg([5, 3.05], [5, 16.95]), seg([0, 10], [10, 10], 5),
+      marks[target]?.y === null && h('line', { x1: at(marks[target].x, 0)[0], y1: at(0, 3.05)[1], x2: at(marks[target].x, 0)[0], y2: at(0, 0)[1], stroke: '#d7f24a', 'stroke-width': 7 }),
       Object.entries(marks).map(([id, m]) => {
-        const [cx, cy] = at(m.x, m.y);
+        const [cx, cy] = at(m.x, m.y ?? 1.4);
         const choose = () => { target = id; skipped.delete(id); draw(); };
         return h('circle', { cx, cy, r: id === target ? 10 : 7, 'data-id': id, tabindex: 0, role: 'button', 'aria-label': m.name,
           fill: id === target ? '#d7f24a' : placed[id] ? '#fff' : skipped.has(id) ? '#5b6875' : '#1d4f91', stroke: id === target ? '#101418' : '#fff', 'stroke-width': 2,
@@ -90,25 +88,26 @@ export function courtView(root, video, { go }) {
   }
 
   function panel() {
-    const count = Object.keys(placed).length, mean = fit?.errors && Object.values(fit.errors).reduce((a, b) => a + b, 0) / count;
-    const bad = worst();
+    const count = exact(), errors = Object.values(fit?.errors ?? {}), mean = errors.reduce((a, b) => a + b, 0) / errors.length;
+    const bad = fit?.suspect;
     fill(side, 
       h('h2', {}, target ? marks[target].name : 'Repères placés'),
-      h('p', { class: 'muted' }, target ? 'Clique cet endroit sur l’image, au niveau du sol. Tu peux ensuite faire glisser les points pour les ajuster.'
+      h('p', { class: 'muted' }, target ? marks[target].hint
         : 'Vérifie que les lignes jaunes suivent bien celles du terrain, puis enregistre.'),
       plan(),
       target && h('button', { onclick: () => { skipped.add(target); delete placed[target]; target = next(); changed(); } }, 'Pas visible, passer'),
+      target && h('p', { class: 'muted small' }, 'Ne devine jamais un endroit que tu ne vois pas : passe-le. Un point placé se corrige en le faisant glisser.'),
       count < minimum ? h('p', {}, `${count} repères sur ${minimum} au minimum. Plus il y en a, mieux c’est.`)
         : fit?.error ? h('p', { class: 'bad' }, fit.error)
-        : bad ? h('p', { class: 'warn' }, `« ${marks[bad[0]].name} » (point rouge) ne colle pas avec les autres : ${Math.round(bad[1])} pixels d’écart. Vérifie sa position.`)
-        : mean !== undefined && mean !== null && h('p', {}, `Écart moyen : ${mean.toFixed(1).replace('.', ',')} pixels.`),
+        : bad ? h('p', { class: 'warn' }, `« ${marks[bad].name} » (point rouge) ne colle pas avec les autres. Vérifie sa position, ou clique dessus dans le plan puis « Pas visible, passer ».`)
+        : errors.length > 0 && h('p', {}, `Écart moyen : ${mean.toFixed(1).replace('.', ',')} pixels.`),
       h('div', { class: 'row' },
         h('button', { class: 'main', disabled: !fit?.court || count < minimum, onclick: attempt(async () => {
           await api(`videos/${video.id}/terrain`, { points: placed, save: true });
           toast(video.analysed ? 'Terrain enregistré. Relance l’analyse pour en tenir compte.' : 'Terrain enregistré.');
           go(video.id, 'analyse');
         }) }, 'Enregistrer le terrain'),
-        count > 0 && h('button', { onclick: () => { for (const id in placed) delete placed[id]; skipped.clear(); fit = null; target = next(); changed(); } }, 'Tout effacer')),
+        Object.keys(placed).length > 0 && h('button', { onclick: () => { for (const id in placed) delete placed[id]; skipped.clear(); fit = null; target = next(); changed(); } }, 'Tout effacer')),
       h('button', { onclick: () => load((instant + video.info.duration / 9) % Math.max(1, video.info.duration - 1)) }, 'Une autre image (joueur devant un repère)'),
       reuse && !count && h('button', { onclick: () => { Object.assign(placed, reuse.points); target = null; changed(); } }, `Reprendre les repères de « ${reuse.name} »`));
   }
@@ -119,8 +118,10 @@ export function courtView(root, video, { go }) {
     const [list, previous] = await Promise.all([api('reperes'), api(`videos/${video.id}/terrain/precedent`)]);
     ({ points: marks, minimum } = list);
     reuse = previous;
-    target = Object.keys(placed).length ? null : next();
-    draw();
+    // Les anciens repères qui n'existent plus (coins côté caméra) sont abandonnés, et leurs remplaçants demandés.
+    for (const [id, p] of Object.entries(video.calibration?.points ?? {})) if (marks[id]) placed[id] = p;
+    target = next();
+    changed();
   })();
   return {};
 }

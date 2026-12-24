@@ -24,6 +24,12 @@ def load(c: sqlite3.Connection, video_id: int, *statuses: str) -> list[dict]:
     return [dict(r) for r in rows if not statuses or r["status"] in statuses]
 
 
+def played(c: sqlite3.Connection, video_id: int, *statuses: str) -> list[dict]:
+    """Points du match. Ceux de l'échauffement sont mis de côté, jamais effacés : déplacer le début les fait revenir."""
+    begin = get_video(c, video_id)["match_start"]
+    return [p for p in load(c, video_id, *statuses) if p["end"] > begin]
+
+
 def _save(c: sqlite3.Connection, video_id: int, point: dict) -> None:
     row = {"status": "propose", "manual": 0, "player": None, "outcome": None, "near_team": 1, "near_swap": 0,
            "far_swap": 0, "locked": 0, "id": None, **point}  # fmt: skip
@@ -48,7 +54,7 @@ def _identify(c: sqlite3.Connection, video_id: int, keep_teams: bool) -> None:
     tracks = get_tracks(video_id)
     if tracks is None:
         return
-    points = load(c, video_id, "propose", "valide")
+    points = played(c, video_id, "propose", "valide")
     identify(tracks, points, keep_teams)
     for p in points:
         c.execute(
@@ -63,9 +69,9 @@ def segment(c: sqlite3.Connection, video_id: int, sensitivity: float) -> None:
     if tracks is None:
         raise BadEdit("Lance d'abord l'analyse.")
     sound = folder(video_id) / "hits.npy"
-    grid, score = activity(tracks, np.load(sound) if sound.exists() else None)
-    found = split_rallies(grid, score, sensitivity)
-    remember(c, video_id)
+    begin = get_video(c, video_id)["match_start"]
+    grid, score = activity(tracks, np.load(sound) if sound.exists() else None, begin)
+    found = [(max(a, begin), b) for a, b in split_rallies(grid, score, sensitivity)]
     c.execute("UPDATE videos SET sensitivity = ? WHERE id = ?", [sensitivity, video_id])
     c.execute("DELETE FROM proposals WHERE video_id = ?", [video_id])
     c.executemany("INSERT INTO proposals VALUES (?, ?, ?)", [(video_id, a, b) for a, b in found])
@@ -103,9 +109,11 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
     """Applique une correction et rend l'identifiant du point à montrer ensuite."""
     if action == "undo":
         return undo(c, video_id)
-    points = load(c, video_id, "propose", "valide")
+    points = played(c, video_id, "propose", "valide")
     if action == "add":
         at = float(body["at"])
+        if at < get_video(c, video_id)["match_start"]:
+            raise BadEdit("Cet instant est avant le début du match.")
         if any(p["start"] <= at < p["end"] for p in points):
             raise BadEdit("Il y a déjà un point ici.")
         limit = min([p["start"] for p in points if p["start"] > at] + [get_video(c, video_id)["info"]["duration"]])
@@ -130,6 +138,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
         for key in ("player", "outcome", "start", "end"):
             if key in body:
                 point[key] = body[key]
+        point["manual"] = 1  # une nouvelle découpe ne doit pas effacer cette correction
         if point["player"] not in (None, 1, 2, 3, 4) or point["outcome"] not in (None, *OUTCOMES):
             raise BadEdit("Joueur ou issue inconnus.")
         if not 0 <= point["start"] < point["end"] - 0.5:
@@ -158,7 +167,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
                     "near_team": point["near_team"], "status": "propose", "manual": 1}]  # fmt: skip
     elif action == "swap":
         side = {"near": "near_swap", "far": "far_swap"}[body["side"]]
-        point.update({side: 1 - point[side], "locked": 1})
+        point.update({side: 1 - point[side], "locked": 1, "manual": 1})
         changed = [point]
     elif action == "flip":
         changed = [{**p, "near_team": 3 - p["near_team"], "locked": 0} for p in points[index:]]
@@ -177,7 +186,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
 
 def quality(c: sqlite3.Connection, video_id: int) -> dict | None:
     """Mesure la découpe automatique sur la partie déjà vérifiée, du début au premier point non traité."""
-    rows = load(c, video_id)
+    rows = played(c, video_id)
     checked = []
     for p in rows:
         if p["status"] == "propose":
@@ -194,7 +203,7 @@ def quality(c: sqlite3.Connection, video_id: int) -> dict | None:
 
 
 def stats(c: sqlite3.Connection, video_id: int) -> dict:
-    points = load(c, video_id, "valide")
+    points = played(c, video_id, "valide")
     names = get_video(c, video_id)["players"]
     tracks = get_tracks(video_id)
     moves = movement(tracks, points) if tracks and points else None
@@ -214,7 +223,7 @@ def stats(c: sqlite3.Connection, video_id: int) -> dict:
         "players": players,
         "teams": teams,
         "points": len(points),
-        "a_valider": len(load(c, video_id, "propose")),
+        "a_valider": len(played(c, video_id, "propose")),
         "sans_issue": sum(not (p["player"] and p["outcome"]) for p in points),
         "temps_de_jeu": round(sum(lengths), 1),
         "duree_moyenne": round(sum(lengths) / len(lengths), 1) if lengths else 0,

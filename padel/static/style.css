@@ -70,6 +70,8 @@ kbd { font: 600 12px/1 system-ui; color: var(--muted); border: 1px solid var(--l
 .radar { display: block; width: 100%; max-width: 170px; margin: 0 auto; }
 .controls { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
 .controls input[type=range] { flex: 1; }
+.start { padding: 4px 0; }
+.timeline + .start { padding-top: 12px; }
 
 /* Points */
 .review { display: grid; grid-template-columns: 290px minmax(0, 1fr) 250px; gap: 20px; align-items: start; }
@@ -82,6 +84,7 @@ kbd { font: 600 12px/1 system-ui; color: var(--muted); border: 1px solid var(--l
 .timeline { position: relative; height: 30px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; overflow: hidden; }
 .timeline i { position: absolute; top: 5px; bottom: 5px; min-width: 2px; border-radius: 2px; background: #4b6a92; }
 .timeline i.ok { background: var(--ball); } .timeline i.on { top: 0; bottom: 0; outline: 2px solid #fff; z-index: 1; }
+.timeline i.before { top: 0; bottom: 0; min-width: 0; border-radius: 0; pointer-events: none; background: repeating-linear-gradient(135deg, #2b343f 0 5px, transparent 5px 10px); }
 .timeline b { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--bad); z-index: 2; }
 .choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .choices.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }

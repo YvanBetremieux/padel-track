@@ -1,5 +1,5 @@
 // Lecteur : version légère, avec les lignes du terrain et les joueurs dessinés par-dessus.
-import { api, clock, COLORS, h } from './base.js';
+import { api, attempt, clock, COLORS, fill, h, toast } from './base.js';
 
 const CHUNK = 30; // secondes de positions chargées à la fois
 
@@ -133,6 +133,29 @@ export class Player {
       c.fillText(n, x, y + 1);
     }
   }
+}
+
+/** « Le match commence ici » : tout ce qui précède est ignoré. */
+export function matchStart(player, { key, hint, at = () => player.time, done }) {
+  const { video } = player, row = h('div', { class: 'row start' });
+  const save = attempt(async (t) => {
+    Object.assign(video, await api(`videos/${video.id}/debut`, { t }));
+    toast(t ? `Le match commence à ${clock(video.match_start)}. L’échauffement est ignoré.` : 'Début effacé : toute la vidéo compte.');
+    draw();
+    await done();
+  });
+  const here = () => save(+at().toFixed(2));
+  function draw() {
+    const set = video.match_start > 0;
+    fill(row,
+      h('button', { onclick: here }, set ? 'Le déplacer ici' : 'Le match commence ici', key && h('kbd', {}, key)),
+      set ? h('span', {}, `Début du match : ${clock(video.match_start)}`)
+        : h('span', { class: 'muted small' }, hint),
+      set && h('button', { onclick: () => { player.range = null; player.seek(video.match_start); } }, 'Y aller'),
+      set && h('button', { onclick: () => save(0) }, 'Effacer'));
+  }
+  draw();
+  return { el: row, here };
 }
 
 /** Barre de lecture : pause, temps, vitesse, repères. */
