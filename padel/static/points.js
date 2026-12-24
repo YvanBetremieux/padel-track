@@ -127,6 +127,9 @@ export function pointsView(root, video, { refresh }) {
     const todo = (p) => p.status === 'propose';
     open(points.slice(index + 1).find(todo) ?? points.find(todo) ?? points[index]);
   };
+  /** Les deux adversaires de celui qui commet une faute provoquée : l'un d'eux l'a provoquée. */
+  const forcers = (p) => (p?.outcome === 'provoquee' && p.player ? (p.player <= 2 ? [3, 4] : [1, 2]) : []);
+  const force = (rank) => { const n = forcers(find(current))[rank]; if (n) choose('forced_by', n); };
   const on = (action, extra = {}) => () => current && send(action, { id: current, ...extra });
 
   const ACTIONS = {
@@ -152,8 +155,8 @@ export function pointsView(root, video, { refresh }) {
   const keys = (e) => {
     if (e.target.matches('input[type=text], select, textarea') || e.altKey || ((e.metaKey || e.ctrlKey) && e.key !== 'z')) return;
     // Sur un clavier français, les chiffres demandent Maj : on lit la touche physique.
-    const digit = e.code.match(/^(?:Digit|Numpad)([1-4])$/)?.[1], key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    const action = digit ? () => choose('player', +digit) : OUTCOME_KEYS[key] ? () => choose('outcome', OUTCOME_KEYS[key]) : ACTIONS[key];
+    const digit = e.code.match(/^(?:Digit|Numpad)([1-6])$/)?.[1], key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const action = digit > 4 ? () => force(digit - 5) : digit ? () => choose('player', +digit) : OUTCOME_KEYS[key] ? () => choose('outcome', OUTCOME_KEYS[key]) : ACTIONS[key];
     if (!action || (e.repeat && !key.startsWith('Arrow'))) return;
     e.preventDefault();
     if (document.activeElement !== document.body) document.activeElement.blur(); // sinon Espace réactive le dernier bouton cliqué
@@ -178,6 +181,15 @@ export function pointsView(root, video, { refresh }) {
 
   const tool = (label, key, action, disabled) => h('button', { disabled, onclick: action }, label, h('kbd', {}, key));
 
+  /** Ce qu'on sait du point dans la liste : le joueur, et dessous l'issue. Sinon sa durée. */
+  function tag(p, names) {
+    const issue = p.forced_by ? `Provoquée par ${names[p.forced_by - 1]}` : OUTCOMES[p.outcome];
+    return h('span', { class: 'tag', title: issue },
+      p.player && h('span', { style: { color: COLORS[p.player] } }, names[p.player - 1]),
+      issue && h('span', { class: 'muted small' }, issue),
+      !p.player && !issue && h('span', { class: 'muted' }, `${number(p.end - p.start)} s`));
+  }
+
   function draw() {
     const point = find(current), index = points.indexOf(point), names = video.players;
     const valid = points.filter((p) => p.status === 'valide').length;
@@ -186,8 +198,7 @@ export function pointsView(root, video, { refresh }) {
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
     fill(list, ...points.map((p, i) => h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
       h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)),
-      h('span', { class: 'tag', style: { color: p.player ? COLORS[p.player] : 'var(--muted)' } },
-        p.player || p.outcome ? [p.player && names[p.player - 1], OUTCOMES[p.outcome]?.toLowerCase()].filter(Boolean).join(', ') : `${number(p.end - p.start)} s`),
+      tag(p, names),
       h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))));
     if (!points.length) fill(list, h('p', { class: 'muted', style: { padding: '16px' } }, video.match_start ? `Aucun point trouvé après le début du match (${clock(video.match_start)}). Si l’analyse s’arrête avant, relance-la dans l’onglet Analyse.` : 'Aucun point trouvé. Pousse la découpe vers « Garder plus », ou ajoute-les avec la touche A.'));
     fill(line, cursor, h('i', { class: 'before', title: 'Avant le début du match', style: { left: 0, width: `${(100 * video.match_start) / video.info.duration}%` } }), ...points.map((p) => h('i', { class: `${p.status === 'valide' ? 'ok' : ''} ${p === point ? 'on' : ''}`,
@@ -201,11 +212,14 @@ export function pointsView(root, video, { refresh }) {
     panel.style.marginTop = '10px';
     fill(panel, 
       h('div', { class: 'stack', style: { gap: '8px' } },
-        h('span', { class: 'muted small' }, 'Qui joue la dernière balle ? Pour une faute, celui qui la commet.'),
+        h('span', { class: 'muted small' }, 'Qui joue la dernière balle ? Pour une faute, directe ou provoquée, celui qui la rate.'),
         h('div', { class: 'choices' }, names.map((name, i) => h('button', { disabled: none, style: { '--c': COLORS[i + 1] }, 'aria-pressed': String(point?.player === i + 1), onclick: () => choose('player', i + 1) },
           h('span', { class: 'who' }, name), h('kbd', {}, i + 1)))),
         h('div', { class: 'choices three' }, Object.entries(OUTCOME_KEYS).map(([key, value]) => h('button', { disabled: none, 'aria-pressed': String(point?.outcome === value), onclick: () => choose('outcome', value) },
           h('span', {}, OUTCOMES[value]), h('kbd', {}, key.toUpperCase())))),
+        point?.outcome === 'provoquee' && h('span', { class: 'muted small' }, point.player ? 'Provoquée par quel adversaire ? Facultatif.' : 'Choisis d’abord qui rate la balle, puis qui a provoqué la faute.'),
+        forcers(point).length > 0 && h('div', { class: 'choices two' }, forcers(point).map((n, rank) => h('button', { style: { '--c': COLORS[n] }, 'aria-pressed': String(point.forced_by === n), onclick: () => choose('forced_by', n) },
+          h('span', { class: 'who' }, names[n - 1]), h('kbd', {}, rank + 5)))),
         h('div', { class: 'row' },
           h('button', { class: 'main', disabled: none, onclick: validate }, point?.status === 'valide' ? 'Validé, point suivant' : 'Valider et passer au suivant', h('kbd', {}, 'Entrée')),
           tool('Supprimer', '⌫', on('delete'), none), tool('Annuler', 'Z', () => send('undo'), !canUndo))),

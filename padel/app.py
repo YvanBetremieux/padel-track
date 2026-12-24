@@ -489,6 +489,7 @@ class Edit(BaseModel):
     end: float | None = None
     player: int | None = None
     outcome: str | None = None
+    forced_by: int | None = None
     side: str | None = Field(None, pattern="^(near|far)$")
 
 
@@ -573,13 +574,13 @@ def points_csv(video_id: int):
     out = io.StringIO()
     # Point-virgule et BOM : s'ouvre directement dans Numbers et Excel en français.
     sheet = csv.writer(out, delimiter=";")
-    sheet.writerow(["numero", "debut_s", "fin_s", "duree_s", "joueur", "issue"])
+    sheet.writerow(["numero", "debut_s", "fin_s", "duree_s", "joueur", "issue", "provoquee_par"])
     with db() as c:
         names = find(c, video_id)["players"]
         for i, p in enumerate(pts.played(c, video_id, "valide"), 1):
             times = [f"{v:.2f}".replace(".", ",") for v in (p["start"], p["end"], p["end"] - p["start"])]
-            name = names[p["player"] - 1] if p["player"] else ""
-            sheet.writerow([i, *times, name, pts.OUTCOMES.get(p["outcome"], "")])
+            name, forced_by = (names[p[key] - 1] if p[key] else "" for key in ("player", "forced_by"))
+            sheet.writerow([i, *times, name, pts.OUTCOMES.get(p["outcome"], ""), forced_by])
     headers = {"Content-Disposition": f'attachment; filename="points-{video_id}.csv"'}
     return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
 

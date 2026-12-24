@@ -23,10 +23,11 @@ export function statsView(root, video, { refresh }) {
           h('div', {}, h('b', {}, `${number(s.duree_moyenne, 1)} s`), h('span', { class: 'muted small' }, 'par point en moyenne'))),
         h('p', { class: 'muted small' }, `${s.points} points validés`, s.a_valider ? `, ${s.a_valider} encore à vérifier` : '', s.sans_issue ? `, dont ${s.sans_issue} sans joueur ou sans issue (non comptés ci-dessous)` : '', '.')),
       h('div', { class: 'panel scroll' }, h('table', {},
-        h('thead', {}, h('tr', {}, ['Joueur', 'Coups gagnants', 'Fautes directes', 'Fautes provoquées', moves && 'Distance par point *', moves && 'Temps au filet *'].filter(Boolean).map((t) => h('th', { scope: 'col' }, t)))),
+        h('thead', {}, h('tr', {}, ['Joueur', 'Coups gagnants', 'Fautes provoquées chez l’adversaire', 'Fautes directes', 'Fautes commises sous pression', moves && 'Distance par point *', moves && 'Temps au filet *'].filter(Boolean).map((t) => h('th', { scope: 'col' }, t)))),
         h('tbody', {}, s.players.map((p) => h('tr', { style: { '--c': COLORS[p.player] } },
-          h('td', {}, p.name), h('td', {}, p.gagnant), h('td', {}, p.directe), h('td', {}, p.provoquee),
+          h('td', {}, p.name), h('td', {}, p.gagnant), h('td', {}, p.a_provoque), h('td', {}, p.directe), h('td', {}, p.provoquee),
           moves && h('td', {}, p.distance === undefined ? '' : `${number(p.distance)} m`), moves && h('td', {}, p.net === undefined ? '' : `${p.net} %`)))))),
+      s.sans_provoqueur > 0 && h('p', { class: 'muted small' }, `${s.sans_provoqueur} faute${s.sans_provoqueur > 1 ? 's' : ''} provoquée${s.sans_provoqueur > 1 ? 's' : ''} sans provoqueur indiqué : le point est compté pour l’équipe, mais pour aucun joueur dans la deuxième colonne.`),
       moves && h('p', { class: 'muted small' }, '* Estimé d’après le suivi, à prendre comme un ordre de grandeur. Au filet : à moins de 4 m.'),
       h('div', {}, h('a', { class: 'button', href: `/api/videos/${video.id}/points.csv` }, 'Télécharger les points (CSV)')));
   });
@@ -44,7 +45,7 @@ export function statsView(root, video, { refresh }) {
       video.points.valide > 0 && video.points.propose > 0 && box('Seulement les points validés', wanted.valid, (e) => (wanted.valid = e.target.checked)),
       h('button', { class: 'main', disabled: busy, onclick: () => launch({ quoi: 'match', valides: wanted.valid && video.points.valide > 0 })() }, 'Exporter le match'),
       h('h2', { style: { 'margin-top': '10px' } }, 'Clips par joueur'),
-      h('p', { class: 'muted small' }, 'Un fichier par point validé, plus un montage par joueur.'),
+      h('p', { class: 'muted small' }, 'Un fichier par point validé, plus un montage par joueur. Une faute va dans les clips de celui qui la commet.'),
       h('div', { class: 'stack', style: { gap: '6px' } }, video.players.map((name, i) => box(name, wanted.players.has(i + 1), toggle(wanted.players, i + 1)))),
       h('div', { class: 'stack', style: { gap: '6px' } }, Object.entries(OUTCOMES).map(([k, name]) => box(name, wanted.outcomes.has(k), toggle(wanted.outcomes, k)))),
       h('button', { disabled: busy || !wanted.players.size || !wanted.outcomes.size || !video.points.valide,

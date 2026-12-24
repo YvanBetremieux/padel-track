@@ -26,8 +26,9 @@ Sans le double-clic : `uv run --no-dev python -m padel`.
 
 | Touche | Action |
 | --- | --- |
-| `1` à `4` | joueur qui joue la dernière balle (pour une faute, celui qui la commet) |
+| `1` à `4` | joueur qui joue la dernière balle (pour une faute, celui qui la rate) |
 | `G` `D` `P` | coup gagnant, faute directe, faute provoquée |
+| `5` `6` | après une faute provoquée : l'adversaire qui l'a provoquée (facultatif) |
 | `Entrée` | valider et passer au suivant |
 | `⌫` `Z` | supprimer, annuler |
 | `I` `O` | début ici, fin ici |

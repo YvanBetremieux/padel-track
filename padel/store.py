@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS points (
     start REAL NOT NULL, end REAL NOT NULL,
     status TEXT NOT NULL DEFAULT 'propose',  -- propose, valide, supprime
     manual INTEGER NOT NULL DEFAULT 0,
-    player INTEGER, outcome TEXT,            -- gagnant, directe, provoquee
+    player INTEGER, outcome TEXT,            -- gagnant, directe, provoquee ; une faute est au joueur qui la commet
+    forced_by INTEGER,                       -- adversaire qui a provoqué la faute, si on l'a dit
     near_team INTEGER NOT NULL DEFAULT 1, near_swap INTEGER NOT NULL DEFAULT 0,
     far_swap INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0
 );
@@ -102,17 +103,17 @@ def setup() -> bool:
     with db() as c:
         c.execute("PRAGMA journal_mode = WAL")
         c.executescript(SCHEMA)
-        known = [r["name"] for r in c.execute("PRAGMA table_info(videos)")]
-        for column, kind in [
-            ("match_start", "REAL NOT NULL DEFAULT 0"),
-            ("margin_before", "REAL"),
-            ("margin_after", "REAL"),
-            ("learned", "INTEGER NOT NULL DEFAULT 1"),
-            ("cut_from", "INTEGER NOT NULL DEFAULT 0"),
-            ("frames_by", "TEXT"),
+        for table, column, kind in [
+            ("videos", "match_start", "REAL NOT NULL DEFAULT 0"),
+            ("videos", "margin_before", "REAL"),
+            ("videos", "margin_after", "REAL"),
+            ("videos", "learned", "INTEGER NOT NULL DEFAULT 1"),
+            ("videos", "cut_from", "INTEGER NOT NULL DEFAULT 0"),
+            ("videos", "frames_by", "TEXT"),
+            ("points", "forced_by", "INTEGER"),
         ]:
-            if column not in known:
-                c.execute(f"ALTER TABLE videos ADD COLUMN {column} {kind}")
+            if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
         old = c.execute("PRAGMA user_version").fetchone()[0] < CUT
         c.execute(f"PRAGMA user_version = {CUT}")
         return old
