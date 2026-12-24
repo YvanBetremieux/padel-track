@@ -19,7 +19,7 @@ Sans le double-clic : `uv run --no-dev python -m padel`.
 ## Utiliser
 
 1. **Terrain** : clique les repères du terrain (6 au minimum). Les lignes calculées se dessinent sur l'image. Passe ceux que tu ne vois pas, sans les deviner.
-2. **Analyse** : essaie d'abord sur quelques minutes (durée au choix) pour voir la qualité et la vitesse, puis lance le match entier. L'analyse reprend où elle en était après une pause ou un arrêt. « Le match commence ici », sous le lecteur, fait ignorer l'échauffement.
+2. **Analyse** : essaie d'abord sur quelques minutes (durée au choix) pour voir la qualité et la vitesse, puis continue sur quelques minutes de plus ou lance le match entier : ce qui est déjà analysé n'est pas refait. L'analyse reprend où elle en était après une pause ou un arrêt. « Le match commence ici », sous le lecteur, fait ignorer l'échauffement.
 3. **Points** : chaque point tourne en boucle, valide-le au clavier. Sous la vidéo, une barre ne couvre que ce point : glisse dessus pour te placer, et coupe s'il contient deux échanges. Un curseur règle la découpe automatique, et deux marges fixent ce qui est gardé avant l'engagement et après le point.
    Après 20 points validés, le logiciel apprend de tes corrections, sur ta machine et tous matchs confondus. Il compare sa découpe à celle d'office sur des points mis de côté, et ne l'utilise que si elle est meilleure. Une case permet de s'en passer pour un match.
 4. **Stats et clips** : match sans les pauses (sans rien valider si tu veux), clips et montage par joueur, points en CSV.

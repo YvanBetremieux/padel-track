@@ -1,5 +1,5 @@
 // Étape 3 : valider les points au clavier.
-import { api, attempt, clock, COLORS, fill, h, number, OUTCOMES, toast } from './base.js';
+import { activeJob, analysis, api, attempt, clock, COLORS, fill, h, number, OUTCOMES, toast } from './base.js';
 import { clipBar, controls, matchStart, Player } from './player.js';
 
 const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee' };
@@ -36,6 +36,22 @@ export function pointsView(root, video, { refresh }) {
   }
   const lessons = h('div', { class: 'panel stack' });
   let waiting = null;
+  /** Pas assez de points dans ce qui est analysé : propose de continuer, sur une durée tirée de leur rythme. */
+  function longer(left) {
+    const done = analysis(video), lacking = left - points.filter((p) => p.status === 'propose').length;
+    if (!done || done.left < 1 || lacking <= 0) return null;
+    if (['attente', 'en cours'].includes(activeJob(video, 'analyse')?.status)) return h('p', { class: 'small' }, 'Analyse en cours, les nouveaux points arrivent à la fin.');
+    const pace = Math.max(points.length, 1) / ((done.result.fin - done.result.debut) / 60);
+    const minutes = [2, 5, 10, 15, 20].find((n) => n * pace >= 1.15 * lacking) ?? 20;
+    return [
+      h('button', { class: 'main', onclick: attempt(async () => {
+        await api(`videos/${video.id}/analyse`, { more: 60 * minutes });
+        toast('L’analyse continue. Tes points validés restent.');
+        await refresh();
+      }) }, 60 * minutes < done.left ? `Analyser ${minutes} min de plus` : 'Analyser jusqu’à la fin'),
+      h('p', { class: 'muted small' }, `L’analyse s’arrête à ${clock(done.result.fin)}. Elle repart de là, sans rien refaire.`),
+    ];
+  }
   function drawLearning() {
     const l = learning;
     if (!l) return;
@@ -45,6 +61,7 @@ export function pointsView(root, video, { refresh }) {
       left > 0 ? [
         h('div', { class: 'bar', role: 'progressbar', 'aria-label': 'Points vérifiés', 'aria-valuenow': l.checked, 'aria-valuemax': l.minimum }, h('i', { style: { width: `${(100 * l.checked) / l.minimum}%` } })),
         say(`Encore ${left} point${left > 1 ? 's' : ''} à valider, tous matchs confondus, et il apprendra de tes corrections. Vérifie-les à la suite, sans en sauter.`),
+        longer(left),
       ] : l.busy ? say(`Il apprend de tes ${l.checked} points validés…`)
         : !l.ready ? say(l.points ? `Il a essayé avec ${l.points} points, sans faire mieux que la découpe d’office. Il la garde, et réessaiera tous les 5 points validés.` : 'Il apprendra de tes corrections au prochain point validé.')
         : [
@@ -205,7 +222,7 @@ export function pointsView(root, video, { refresh }) {
   draw();
   start();
   return {
-    update: (_, finished) => { if (finished.includes('analyse')) { player.forget(); start(); } },
+    update: (_, finished) => { if (finished.includes('analyse')) { player.forget(); start(); } else drawLearning(); },
     destroy: () => { clearTimeout(waiting); removeEventListener('keydown', keys); player.destroy(); },
   };
 }

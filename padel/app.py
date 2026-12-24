@@ -357,6 +357,7 @@ class Analysis(BaseModel):
     model: str = Field("nano", pattern="^(nano|small)$")
     start: float = Field(0, ge=0)
     duration: float | None = Field(None, gt=0)
+    more: float | None = Field(None, gt=0)  # secondes à ajouter à l'analyse précédente, avec le même modèle
 
 
 @app.post("/api/videos/{video_id}/analyse")
@@ -371,9 +372,19 @@ def analyse(video_id: int, body: Analysis):
         length = video["info"]["duration"]
         start = min(max(body.start, video["match_start"]), max(0, length - 5))
         end = min(length, start + body.duration) if body.duration else length
+        params = {"model": body.model, "start": start, "end": end, "entier": body.duration is None}
+        if body.more:
+            last = next((j["result"] for j in describe(c, video_id)["jobs"] if j["kind"] == "analyse" and j["result"]), None)
+            if last is None:
+                raise HTTPException(400, "Lance d'abord un essai.")
+            start, end = last["debut"], min(length, last["fin"] + body.more)
+            if end - last["fin"] < 1:
+                raise HTTPException(400, "L'analyse va déjà jusqu'à la fin de la vidéo.")
+            whole = start <= video["match_start"] + 1 and end >= length
+            params = {"model": last["modele"], "start": start, "end": end, "entier": whole, "suite": True}
         # Une analyse en pause serait mélangée à la nouvelle.
         c.execute("DELETE FROM jobs WHERE video_id = ? AND kind = 'analyse' AND status IN ('pause', 'erreur')", [video_id])
-        add_job(c, video_id, "analyse", {"model": body.model, "start": start, "end": end, "entier": body.duration is None})
+        add_job(c, video_id, "analyse", params)
         result = describe(c, video_id)
     runner.wake.set()
     return result

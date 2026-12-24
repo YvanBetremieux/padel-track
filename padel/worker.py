@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import unicodedata
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -79,25 +80,28 @@ class Job:
 
         video_id, p, length = self.video["id"], self.params, self.video["info"]["duration"]
         start, end = p["start"], p["end"]
-        with db() as c:
-            if not p.get("commence"):
-                c.execute("DELETE FROM frames WHERE video_id = ?", [video_id])
-                p["commence"] = True
+        court, content = Court.from_dict(self.video["calibration"]["court"]), tuple(self.video["content"])
+        if not p.get("commence"):
+            self.sort_out(court, start, end)
+            p["commence"] = True
+            with db() as c:
                 c.execute("UPDATE jobs SET params = ? WHERE id = ?", [json.dumps(p), self.id])
         text = "Chargement du modèle"
         if not downloaded(p["model"]):
             text = "Téléchargement du modèle (près de 400 Mo), une seule fois. Interrompu, il repart de zéro"
         self.tell(self.progress, text, force=True)
-        court, content = Court.from_dict(self.video["calibration"]["court"]), tuple(self.video["content"])
         detector = Detector(p["model"], court, content)
-        self.count, self.scanned, self.elapsed = 0, 0.0, 0.0
+        self.count, self.scanned, self.elapsed, self.spent = 0, 0.0, 0.0, Counter()
 
-        self.scan(detector, start, end)
+        for span in self.missing(start, end):
+            self.scan(detector, *span)
         tracks = self.follow()
         if not p.get("entier"):
             # Un essai s'arrête rarement entre deux points : on le prolonge pour ne pas en couper un.
             low, high = start, end
             first, last = max(self.video["match_start"], start - EXTRA), min(length, end + EXTRA)
+            if p.get("suite"):  # le début a déjà été réglé la première fois
+                first = start
             while True:
                 with db() as c:
                     activity = pts.get_activity(c, video_id, tracks)
@@ -136,11 +140,46 @@ class Job:
             "images": count,
             "vitesse": round(speed, 2) if speed else None,
             "match_entier_s": round((self.video["info"]["duration"] - self.video["match_start"]) / speed) if speed else None,
-            "ms_par_image": {k: round(1000 * v / max(count, 1), 1) for k, v in detector.spent.items()},
+            "ms_par_image": {k: round(1000 * v / max(count, 1), 1) for k, v in self.spent.items()},
             "proches": round(100 * float(seen[:, :2].all(1).mean()), 1),
             "opposes": round(100 * float(seen[:, 2:].all(1).mean()), 1),
             "les_4": round(100 * float(seen.all(1).mean()), 1),
         }
+
+    def sort_out(self, court: Court, start: float, end: float) -> None:
+        """Garde les images déjà analysées de cet intervalle, si le modèle et le terrain n'ont pas changé."""
+        video_id = self.video["id"]
+        with db() as c:
+            made_by = self.video["frames_by"]
+            if made_by is None:  # analyse d'une version qui ne le notait pas
+                row = c.execute(
+                    "SELECT json_extract(result, '$.modele') FROM jobs WHERE video_id = ? AND kind = 'analyse' "
+                    "AND status = 'fini' ORDER BY id DESC LIMIT 1", [video_id],
+                ).fetchone()  # fmt: skip
+                made_by = row and row[0]
+            sample = c.execute("SELECT people FROM frames WHERE video_id = ? ORDER BY t LIMIT 300", [video_id])
+            people = [p for row in sample for p in json.loads(row["people"])]
+            same = made_by == self.params["model"] and bool(people)
+            if same:
+                box, known = np.array([p["box"] for p in people]), np.array([[p["x"], p["y"]] for p in people])
+                feet = court.to_court(np.c_[(box[:, 0] + box[:, 2]) / 2, box[:, 3]])
+                same = float(np.median(np.hypot(*(feet - known).T))) < 0.05
+            c.execute(
+                "DELETE FROM frames WHERE video_id = ? AND (? OR t < ? OR t >= ?)", [video_id, not same, start, end]
+            )
+            c.execute("UPDATE videos SET frames_by = ? WHERE id = ?", [self.params["model"], video_id])
+
+    def missing(self, start: float, end: float) -> list[tuple[float, float]]:
+        """Parties de l'intervalle sans image analysée : tout, la suite, ou ce qu'un arrêt a laissé."""
+        with db() as c:
+            rows = c.execute(
+                "SELECT t FROM frames WHERE video_id = ? AND t >= ? AND t < ? ORDER BY t", [self.video["id"], start, end]
+            )
+            known = [r["t"] for r in rows]
+        if not known:
+            return [(start, end)]
+        spans = [(start, known[0])] + [(a + 1e-3, b) for a, b in zip(known, [*known[1:], end])]
+        return [(a, b) for a, b in spans if b - a > 1]
 
     def scan(self, detector, start: float, end: float, note: str = "") -> None:
         """Détecte les joueurs sur un intervalle, à partir de la dernière image déjà enregistrée."""
@@ -168,6 +207,7 @@ class Job:
             self.count += done
             self.scanned += end - begin
             self.elapsed += time.monotonic() - began
+            self.spent.update(detector.spent)
 
     def follow(self) -> Tracks:
         self.tell(1, "Suivi et découpe en points", force=True)
@@ -183,8 +223,8 @@ class Job:
         with db() as c:
             spans, _ = pts.propose(c, self.video, activity, self.video["sensitivity"])
         spans = [(a, b) for a, b in spans if a < end and b > start]
-        low = max(float(tracks.t[0]), min([start, *(a for a, _ in spans)]))
-        high = min(float(tracks.t[-1]) + 1 / FPS, max([end, *(b for _, b in spans)]))
+        low = min([start, *(max(a, float(tracks.t[0])) for a, _ in spans)])
+        high = max([end, *(min(b, float(tracks.t[-1]) + 1 / FPS) for _, b in spans)])
         with db() as c:
             c.execute("DELETE FROM frames WHERE video_id = ? AND (t < ? OR t > ?)", [self.video["id"], low, high])
         return round(low, 2), round(high, 2)

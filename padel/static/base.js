@@ -68,3 +68,12 @@ export const number = (value, digits = 0) => value.toLocaleString('fr-FR', { max
 export const COLORS = ['', '#ffc53d', '#ff7ab6', '#5be3b0', '#cdb4ff'];
 export const OUTCOMES = { gagnant: 'Coup gagnant', directe: 'Faute directe', provoquee: 'Faute provoquée' };
 export const activeJob = (video, kind) => video.jobs.find((j) => j.kind === kind && j.status !== 'fini');
+
+/** Dernière analyse terminée, et jusqu'où elle va. `left` : secondes de vidéo après elle. */
+export function analysis(video) {
+  const result = video.jobs.find((j) => j.kind === 'analyse' && j.status === 'fini')?.result;
+  if (!result) return null;
+  // « entier » manque aux analyses faites avant l'ajout du début de match.
+  const full = result.entier ?? result.fin - result.debut >= video.info.duration - 6;
+  return { result, full, left: full ? 0 : Math.max(0, video.info.duration - result.fin) };
+}

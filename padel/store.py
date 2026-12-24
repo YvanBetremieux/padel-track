@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS videos (
     margin_before REAL, margin_after REAL,   -- secondes gardées autour des points ; NULL : réglage d'office
     learned INTEGER NOT NULL DEFAULT 1,      -- utiliser ce que les corrections ont appris
     cut_from INTEGER NOT NULL DEFAULT 0,     -- nombre de points dont la découpe actuelle a appris
+    frames_by TEXT,                          -- modèle qui a analysé les images gardées
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -108,6 +109,7 @@ def setup() -> bool:
             ("margin_after", "REAL"),
             ("learned", "INTEGER NOT NULL DEFAULT 1"),
             ("cut_from", "INTEGER NOT NULL DEFAULT 0"),
+            ("frames_by", "TEXT"),
         ]:
             if column not in known:
                 c.execute(f"ALTER TABLE videos ADD COLUMN {column} {kind}")

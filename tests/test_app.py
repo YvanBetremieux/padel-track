@@ -13,6 +13,7 @@ from padel.app import app, runner
 from padel.audio import hits
 from padel.court import EXACT
 from padel.detect import downloaded
+from padel.learn import lesson
 from padel.tracks import follow
 from padel.video import content_box, inspect, read_frames
 from padel.worker import Job
@@ -200,11 +201,13 @@ def test_analysis_begins_with_the_match(client, clip):
             c.execute("DELETE FROM jobs WHERE kind = 'analyse'")
 
 
-def test_a_trial_goes_on_until_the_point_is_over(client, clip, monkeypatch):
-    """L'essai commence et finit en plein échange : il doit rendre ces deux points en entier."""
-    match = Realistic(seed=5, duration=300)
-    frames = detections(match)
-    asked = []
+MATCH_300 = Realistic(seed=5, duration=300)
+
+
+@pytest.fixture
+def scanned(client, clip, monkeypatch):
+    """Vidéo dont la détection rend le match simulé. Donne son numéro, les intervalles lus, et de quoi analyser."""
+    frames, asked = detections(MATCH_300), []
 
     class Fake:
         device, note, spent = "cpu", "", {}
@@ -216,27 +219,81 @@ def test_a_trial_goes_on_until_the_point_is_over(client, clip, monkeypatch):
             asked.append((start, end))
             for t, people in frames:
                 if start <= t < end:
-                    yield t, [{k: np.asarray(v, float).tolist() for k, v in p.items()} for p in people]
+                    # Terrain « identité » : les pieds, en pixels, sont directement en mètres.
+                    boxed = [{**p, "box": [p["x"] - 0.5, p["y"] - 2, p["x"] + 0.5, p["y"]]} for p in people]
+                    yield t, [{k: np.asarray(v, float).tolist() for k, v in p.items()} for p in boxed]
 
     monkeypatch.setattr("padel.detect.Detector", Fake)
     video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
     wait(client, video_id)
-    long = [r for r in match.rallies if r[1] - r[0] > 8]
-    first, last = long[1], long[4]
-    start, end = first[0] + 4, last[0] + 4
+    runner.stop()  # les tâches sont lancées ici, dans ce processus
     court = {"matrix": np.eye(3).tolist(), "k": 0, "center": [0, 0], "radius": 1}
     with store.db() as c:
         c.execute("UPDATE videos SET info = json_set(info, '$.duration', 300.0), calibration = ? WHERE id = ?",
                   [json.dumps({"points": {}, "court": court}), video_id])  # fmt: skip
-        job = store.add_job(c, video_id, "analyse", {"model": "nano", "start": start, "end": end, "entier": False})
-        c.execute("UPDATE jobs SET status = 'en cours' WHERE id = ?", [job])
-    np.save(store.folder(video_id) / "hits.npy", match.hits)
-    Job(job).run()
-    result = client.get(f"/api/videos/{video_id}").json()["jobs"][0]["result"]
+    np.save(store.folder(video_id) / "hits.npy", MATCH_300.hits)
+
+    def analyse(**body):
+        asked.clear()
+        answer = client.post(f"/api/videos/{video_id}/analyse", json=body)
+        assert answer.status_code == 200, answer.text
+        Job(answer.json()["jobs"][0]["id"]).run()
+        return client.get(f"/api/videos/{video_id}").json()["jobs"][0]["result"]
+
+    return video_id, asked, analyse
+
+
+def test_a_trial_goes_on_until_the_point_is_over(client, scanned):
+    """L'essai commence et finit en plein échange : il doit rendre ces deux points en entier."""
+    video_id, asked, analyse = scanned
+    long = [r for r in MATCH_300.rallies if r[1] - r[0] > 8]
+    first, last = long[1], long[4]
+    start, end = first[0] + 4, last[0] + 4
+    result = analyse(start=start, duration=end - start)
     points = client.get(f"/api/videos/{video_id}/points").json()["points"]
     assert len(asked) > 1 and result["debut"] < start and result["fin"] > end
     assert points[0]["start"] <= first[0] + 0.2 and points[0]["end"] >= first[1] - 0.2
     assert points[-1]["start"] <= last[0] + 0.2 and points[-1]["end"] >= last[1] - 0.2
+
+
+def test_an_analysis_can_be_continued(client, scanned):
+    """Continuer ne refait rien, garde les points vérifiés, et le match entier ne lit que ce qui manque."""
+    video_id, asked, analyse = scanned
+    url = f"/api/videos/{video_id}"
+    assert client.post(f"{url}/analyse", json={"more": 60}).status_code == 400  # rien à continuer
+    trial = analyse(start=40, duration=60)
+    points = client.get(f"{url}/points").json()["points"]
+    for p in points:
+        client.post(f"{url}/points/validate", json={"id": p["id"]})
+
+    longer = analyse(more=100)
+    assert longer["debut"] == trial["debut"] and longer["fin"] >= trial["fin"] + 100 and not longer["entier"]
+    assert min(a for a, _ in asked) > trial["fin"] - 0.5
+    after = client.get(f"{url}/points").json()["points"]
+    kept = [p for p in after if p["status"] == "valide"]
+    assert [(p["start"], p["end"]) for p in kept] == [(p["start"], p["end"]) for p in points]
+    assert len(after) > len(points) and after[len(points)]["start"] >= points[-1]["end"]
+    with store.db() as c:
+        a = pts.get_activity(c, video_id, pts.get_tracks(video_id))
+        assert len(lesson(a, (1.5, 2), 0, pts.played(c, video_id)).truth) == len(points)  # ils servent à apprendre
+
+    whole = analyse()
+    assert whole["entier"] and (whole["debut"], whole["fin"]) == (0, 300)
+    assert [round(x) for span in asked for x in span] == [0, round(trial["debut"]), round(longer["fin"]), 300]
+    assert client.post(f"{url}/analyse", json={"more": 60}).status_code == 400  # déjà jusqu'au bout
+
+
+def test_what_was_scanned_is_redone_when_court_or_model_changes(client, scanned):
+    video_id, asked, analyse = scanned
+    analyse(start=40, duration=60)
+    analyse(start=40, duration=60)
+    assert all(b <= 40 or a >= 100 for a, b in asked)  # seulement les bords, pour finir les points
+    analyse(start=40, duration=60, model="small")
+    assert asked[0] == (40, 100)
+    with store.db() as c:
+        c.execute("UPDATE videos SET calibration = json_set(calibration, '$.court.center', json('[0.3, 0]'))")
+    analyse(start=40, duration=60, model="small")
+    assert asked[0] == (40, 100)
 
 
 def test_download_is_only_announced_when_the_model_is_missing(tmp_path, monkeypatch):
@@ -328,7 +385,7 @@ def test_data_of_an_older_copy_is_found(tmp_path, monkeypatch):
 
 def test_older_database_and_calibration_still_work(tmp_path, monkeypatch, clip):
     monkeypatch.setattr(store, "DATA", tmp_path)
-    recent = ("match_start", "margin_", "learned", "cut_from")
+    recent = ("match_start", "margin_", "learned", "cut_from", "frames_by")
     old = "\n".join(x for x in store.SCHEMA.splitlines() if not any(name in x for name in recent))
     points = {n: list(SMALL.project([(x, y, 0)])[0]) for n, (x, y) in EXACT.items()}
     saved = json.dumps({"points": {**points, "coin_pg": [40, 280]}})  # repère qui n'existe plus
