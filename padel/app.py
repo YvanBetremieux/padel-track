@@ -98,6 +98,9 @@ class Runner:
                 )
 
 
+RETRY = 5  # points validés entre deux apprentissages
+
+
 class Teacher:
     """Réapprend la découpe dans un autre processus, pour que la page reste fluide."""
 
@@ -111,7 +114,7 @@ class Teacher:
 
     def look(self, c, sound: bool) -> None:
         now = (sound, pts.checked(c))
-        if not self.busy and now != self.tried and pts.due(c, sound, 5):
+        if not self.busy and now != self.tried and pts.due(c, sound, RETRY):
             self.tried = now  # en cas d'échec, attendre d'autres points plutôt que d'insister
             self.process = subprocess.Popen(
                 [sys.executable, "-m", "padel.worker", "apprendre", str(int(sound))],
@@ -466,6 +469,7 @@ def review(c, video_id: int) -> dict:
             "minimum": MINIMUM,
             "busy": teacher.busy,
             "points": known["points"],
+            "next": max(1, known["seen"] + RETRY - pts.checked(c)),  # points à valider avant le prochain essai
             "before": known["before"],
             "after": known["after"],
             "ready": known["model"] is not None,

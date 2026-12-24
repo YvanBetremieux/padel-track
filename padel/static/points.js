@@ -56,6 +56,10 @@ export function pointsView(root, video, { refresh }) {
       h('p', { class: 'muted small' }, `L’analyse s’arrête à ${clock(done.result.fin)}. Elle repart de là, sans rien refaire.`),
     ];
   }
+  const compared = (l) => [
+    h('p', { class: 'muted small' }, `Corrections à faire sur tes ${l.points} points validés :`),
+    h('div', { class: 'figures' }, [[l.before, 'sans apprentissage'], [l.after, 'avec']].map(([count, text]) => h('div', {}, h('b', {}, number(count)), h('span', { class: 'muted small' }, text)))),
+  ];
   function drawLearning() {
     const l = learning;
     if (!l) return;
@@ -67,10 +71,14 @@ export function pointsView(root, video, { refresh }) {
         say(`Encore ${left} point${left > 1 ? 's' : ''} à valider, tous matchs confondus, et il apprendra de tes corrections. Vérifie-les à la suite, sans en sauter.`),
         longer(left),
       ] : l.busy ? say(`Il apprend de tes ${l.checked} points validés…`)
-        : !l.ready ? say(l.points ? `Il a essayé avec ${l.points} points, sans faire mieux que la découpe d’office. Il la garde, et réessaiera tous les 5 points validés.` : 'Il apprendra de tes corrections au prochain point validé.')
-        : [
-          say(`Corrections qu’il aurait fallu faire sur tes ${l.points} points validés :`),
-          h('div', { class: 'figures' }, h('div', {}, h('b', {}, number(l.before)), h('span', { class: 'muted small' }, 'd’office')), h('div', {}, h('b', {}, number(l.after)), h('span', { class: 'muted small' }, 'avec ce qu’il a appris'))),
+        : !l.points ? say('Il apprendra de tes corrections au prochain point validé.')
+        : l.before === null ? say(`Seulement ${l.points} de tes ${l.checked} points validés peuvent servir : il en faut ${l.minimum}, dans des matchs analysés.`)
+        : !l.ready ? [
+          h('p', { class: 'small' }, 'Pas encore utilisé : il ne fait pas nettement mieux que la découpe normale.'),
+          compared(l),
+          say(`Rien ne change pour toi. Continue à valider : il réessaiera dans ${l.next} point${l.next > 1 ? 's' : ''}.`),
+        ] : [
+          compared(l),
           say('Chaque point est jugé sans avoir servi à apprendre.'),
           h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: l.on, onchange: (e) => cut({ learned: e.target.checked }) }), 'L’utiliser pour ce match'),
           l.on && l.used !== l.points && todo && h('button', { class: l.used ? '' : 'main', onclick: () => cut({}) }, 'Refaire la suite du match'),
