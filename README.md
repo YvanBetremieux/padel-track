@@ -9,7 +9,7 @@ Le logiciel tourne entièrement sur ta machine, avec une page web locale comme i
 Dans le Terminal :
 
 ```bash
-git clone -b claude/clever-sagan-cy9y90 https://github.com/YvanBetremieux/padel-track.git ~/padel-track
+git clone https://github.com/YvanBetremieux/padel-track.git ~/padel-track
 ```
 
 Puis ouvre le dossier `padel-track` et double-clique sur **Padel Track.command**. Il installe ce qui manque, se met à jour, et ouvre la page. Laisse sa fenêtre ouverte tant que tu utilises le logiciel.
