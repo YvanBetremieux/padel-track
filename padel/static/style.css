@@ -84,6 +84,7 @@ kbd { font: 600 12px/1 system-ui; color: var(--muted); border: 1px solid var(--l
 .list button { display: grid; align-items: center; grid-template-columns: 26px 58px 1fr 12px; gap: 8px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 8px 12px; }
 .list button[aria-current] { background: var(--raised); box-shadow: inset 3px 0 var(--ball); }
 .list .tag, .list .tag span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list .tag .small { white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
 .dot { width: 9px; height: 9px; border-radius: 50%; align-self: center; border: 1.5px solid var(--muted); }
 .dot.ok { background: var(--ball); border-color: var(--ball); }
 .timeline { position: relative; height: 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; overflow: hidden; }
