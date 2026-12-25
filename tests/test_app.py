@@ -1,7 +1,9 @@
 """API de bout en bout, sans le modèle : les positions viennent du match simulé."""
 
+import io
 import json
 import time
+import zipfile
 
 import numpy as np
 import pytest
@@ -15,7 +17,7 @@ from padel.audio import hits
 from padel.court import EXACT
 from padel.detect import downloaded
 from padel.learn import lesson
-from padel.tracks import follow
+from padel.tracks import Tracks, activity, follow, split_rallies
 from padel.video import content_box, inspect, read_frames
 from padel.worker import Job
 from simulate import Camera, Match, Realistic, unhurried, write
@@ -586,6 +588,24 @@ def test_deleting_what_is_not_play_cleans_the_rest_of_the_match(client, clip):
     assert extra[1] < 0.5 * extra[0] and len(left[1]) - extra[1] >= len(left[0]) - extra[0] - 1
     back = client.post(f"{url}/decoupe", json={"sensitivity": 0, "learned": False}).json()
     assert len(back["points"]) == len(data["points"])
+
+
+def test_measures_hold_the_match_and_nothing_personal(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    client.post(f"{url}/noms", json={"players": ["Zoé", "Yann", "Xavier", "Wanda"]})
+    first = client.get(f"{url}/points").json()["points"][0]
+    client.post(f"{url}/points/validate", json={"id": first["id"]})
+    bundle = zipfile.ZipFile(io.BytesIO(client.get("/api/mesures.zip").content))
+    assert set(bundle.namelist()) == {f"match-{video_id}/tracks.npz", f"match-{video_id}/match.json"}
+    text = bundle.read(f"match-{video_id}/match.json").decode()
+    assert not any(word in text for word in ("Zo", "Wanda", "Match d", "mp4", "/"))
+    data = json.loads(text)
+    assert [p["status"] for p in data["points"]].count("valide") == 1 and len(data["proposals"]) == len(data["points"])
+    # Les positions arrondies donnent la même découpe.
+    with np.load(io.BytesIO(bundle.read(f"match-{video_id}/tracks.npz"))) as d:
+        cut = split_rallies(activity(Tracks(**d), None), 0)
+    assert np.allclose(cut, data["proposals"], atol=0.25)
 
 
 def test_a_new_match_keeps_the_margins_of_the_last_one(client, clip, tmp_path):

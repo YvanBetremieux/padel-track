@@ -26,6 +26,7 @@ Deux façons de découper un match : laisser le logiciel proposer les points (é
 2. **Analyse** : essaie d'abord sur quelques minutes (durée au choix) pour voir la qualité et la vitesse, puis demande les 10 points suivants (ou 5, 20, 50, tous), ou lance le match entier : ce qui est déjà analysé n'est pas refait. Les points suivants arrivent dans la liste dès qu'ils sont prêts, donc tu valides pendant que la recherche continue, et elle peut toujours garder quelques points d'avance. L'analyse reprend où elle en était après une pause ou un arrêt. « Le match commence ici », sous le lecteur, fait ignorer l'échauffement.
 3. **Points** : chaque point tourne en boucle, valide-le au clavier. Sous la vidéo, une barre ne couvre que ce point : glisse dessus pour te placer, et coupe s'il contient deux échanges. Un curseur règle la découpe automatique, et deux marges fixent ce qui est gardé avant l'engagement et après le point.
    Après 20 points validés, le logiciel apprend de tes corrections, sur ta machine et tous matchs confondus : surtout à écarter les passages qui ressemblent à ceux que tu supprimes. Il se contrôle sur des points mis de côté, et ne change rien tant qu'il n'aide pas nettement ; il réessaie tous les 5 points validés. Une case permet de s'en passer pour un match.
+   « Enregistrer mes mesures » crée un petit fichier (positions des joueurs, instants des frappes, points corrigés) pour régler la découpe sur de vrais matchs. Il ne contient ni image, ni son, ni nom, et n'est envoyé nulle part.
 4. **Stats et clips** : match sans les pauses (sans rien valider si tu veux), clips et montage par joueur, points en CSV.
 
 | Touche | Action |
@@ -52,6 +53,7 @@ Tes matchs et tout ce que le logiciel produit sont dans `~/Library/Application S
 - `detect.py` : RF-DETR (Apache 2.0), 6 images par seconde, en deux vues : tout le terrain, et un zoom sur le fond
 - `tracks.py` : suivi des 4 joueurs, découpe en points (courses des joueurs et frappes), identité et changements de côté
 - `learn.py` : tri des passages en trop et découpe appris des corrections (régressions logistiques), avec contrôle sur des points mis de côté
+- `measures.py` : positions, frappes et corrections des matchs analysés, dans un petit fichier à donner si on le souhaite
 - `audio.py` : frappes dans le son, s'il y en a
 - `worker.py`, `app.py`, `points.py`, `store.py` : tâches de fond, serveur local, corrections, base SQLite
 

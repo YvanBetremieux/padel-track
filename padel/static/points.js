@@ -67,7 +67,10 @@ export function pointsView(root, video, { refresh, go }) {
           h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: l.on, onchange: (e) => cut({ learned: e.target.checked }) }), 'L’utiliser pour ce match'),
           l.on && l.used !== l.points && todo && h('button', { class: l.used ? '' : 'main', onclick: () => cut({}) }, 'Refaire la suite du match'),
           l.on && l.used > 0 && l.used !== l.points && say(`Découpe actuelle : apprise de ${l.used} points.`),
-        ]);
+        ],
+      l.checked > 0 && h('details', { class: 'small' }, h('summary', {}, 'Aider à améliorer la découpe'),
+        say('Enregistre un petit fichier avec la position des joueurs, l’instant des frappes et tes corrections, pour tous tes matchs analysés. Il ne contient ni image, ni son, ni nom, et ne part nulle part : c’est toi qui choisis de le donner.'),
+        h('a', { class: 'button', href: '/api/mesures.zip' }, 'Enregistrer mes mesures')));
     clearTimeout(waiting);
     if (l.busy) waiting = setTimeout(attempt(async () => { const data = await api(`videos/${video.id}/points`); if (!busy) accept(data); }), 1500);
   }

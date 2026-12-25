@@ -131,3 +131,5 @@ td:first-child { font-weight: 600; white-space: nowrap; } td:first-child::before
   .list { max-height: 300px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+details > * + * { margin-top: 10px; }

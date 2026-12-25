@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from padel import points as pts
 from padel.court import EXACT, LANDMARKS, MIN_POINTS, fit, suspect
 from padel.learn import MINIMUM
+from padel.measures import pack
 from padel.store import add_job, db, folder, get_video, setup
 from padel.tracks import RATE, players_of
 from padel.video import content_box, frame_at, inspect
@@ -670,6 +671,12 @@ def points_csv(video_id: int):
             sheet.writerow([i, *times, name, pts.OUTCOMES.get(p["outcome"], ""), forced_by])
     headers = {"Content-Disposition": f'attachment; filename="points-{video_id}.csv"'}
     return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
+
+
+@app.get("/api/mesures.zip")
+def measures():
+    headers = {"Content-Disposition": 'attachment; filename="mesures-padel.zip"'}
+    return Response(pack(), media_type="application/zip", headers=headers)
 
 
 class Export(BaseModel):
