@@ -137,11 +137,16 @@ async function library(quiet = false) {
         h('span', { class: 'muted small' }, `${clock(v.info.duration)}, ${v.info.width}×${v.info.height}, ${v.info.has_audio ? 'avec son' : 'sans son'}`),
         h('span', { class: 'small' }, v.by_hand ? `${v.points.valide} points découpés à la main` : !v.calibration ? 'Terrain à repérer' : !v.analysed ? 'À analyser'
           : `${v.points.valide} points validés, ${v.points.propose} à vérifier`)),
+      h('div', { class: 'stack' }, v.analysed && v.ready && h('button', { title: 'Repart de zéro sur ce match, sans refaire l’analyse. Ce que tu as déjà fait reste ici.', onclick: attempt(async () => {
+        const copy = await api(`videos/${v.id}/recommencer`, {});
+        toast(`« ${copy.name} » est prêt. Ton travail reste dans « ${v.name} ».`);
+        go(copy.id, 'points');
+      }) }, 'Recommencer à part'),
       h('button', { onclick: attempt(async () => {
         if (!confirm(`Oublier « ${v.name} » et tous ses résultats ? Le fichier vidéo d'origine n'est pas supprimé.`)) return;
         await api(`videos/${v.id}`, undefined, 'DELETE');
         await library();
-      }) }, 'Oublier'))),
+      }) }, 'Oublier')))),
     adding));
   if (!quiet) schedule();
 }

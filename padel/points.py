@@ -107,7 +107,9 @@ def learned(c: sqlite3.Connection, sound: bool) -> dict:
 
 
 def checked(c: sqlite3.Connection) -> int:
-    return c.execute("SELECT count(*) FROM points WHERE status = 'valide'").fetchone()[0]
+    """Points validés dont on peut apprendre. Un match recommencé à part ne compte pas deux fois."""
+    originals = "SELECT id FROM videos WHERE copy_of IS NULL"
+    return c.execute(f"SELECT count(*) FROM points WHERE status = 'valide' AND video_id IN ({originals})").fetchone()[0]
 
 
 def due(c: sqlite3.Connection, sound: bool, step: int) -> bool:
@@ -121,7 +123,7 @@ def teach(sound: bool) -> None:
     lessons = []
     with db() as c:
         seen = checked(c)
-        for row in c.execute("SELECT id FROM videos ORDER BY id DESC").fetchall():
+        for row in c.execute("SELECT id FROM videos WHERE copy_of IS NULL ORDER BY id DESC").fetchall():
             video, tracks = get_video(c, row["id"]), get_tracks(row["id"])
             if tracks is None or len(lessons) == learn.MATCHES:
                 continue

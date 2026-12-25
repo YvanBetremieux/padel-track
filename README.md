@@ -27,6 +27,7 @@ Deux façons de découper un match : laisser le logiciel proposer les points (é
 3. **Points** : chaque point tourne en boucle, valide-le au clavier. Sous la vidéo, une barre ne couvre que ce point : glisse dessus pour te placer, et coupe s'il contient deux échanges. Un curseur règle la découpe automatique, et deux marges fixent ce qui est gardé avant l'engagement et après le point.
    Après 20 points validés, le logiciel apprend de tes corrections, sur ta machine et tous matchs confondus : surtout à écarter les passages qui ressemblent à ceux que tu supprimes. Il se contrôle sur des points mis de côté, et ne change rien tant qu'il n'aide pas nettement ; il réessaie tous les 5 points validés. Une case permet de s'en passer pour un match.
    « Enregistrer mes mesures » crée un petit fichier (positions des joueurs, instants des frappes, points corrigés) pour régler la découpe sur de vrais matchs. Il ne contient ni image, ni son, ni nom, et n'est envoyé nulle part.
+   Pour repartir de zéro sans perdre ton travail : « Tous les matchs », puis « Recommencer à part ». L'analyse déjà faite est reprise, et l'original n'est pas touché.
 4. **Stats et clips** : match sans les pauses (sans rien valider si tu veux), clips et montage par joueur, points en CSV.
 
 | Touche | Action |

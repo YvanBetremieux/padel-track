@@ -12,7 +12,7 @@ import numpy as np
 from padel import points as pts
 from padel.store import db, folder, get_video
 
-SETTINGS = ("match_start", "sensitivity", "margin_before", "margin_after", "learned", "cut_from", "by_hand", "frames_by")
+SETTINGS = ("match_start", "sensitivity", "margin_before", "margin_after", "learned", "cut_from", "by_hand", "frames_by", "copy_of")
 
 
 def pack() -> bytes:

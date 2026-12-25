@@ -590,6 +590,43 @@ def test_deleting_what_is_not_play_cleans_the_rest_of_the_match(client, clip):
     assert len(back["points"]) == len(data["points"])
 
 
+def test_a_match_can_be_started_over_without_losing_anything(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    wait(client, video_id)
+    client.post(f"{url}/noms", json={"players": ["Zoé", "Yann", "Xavier", "Wanda"]})
+    first, second = client.get(f"{url}/points").json()["points"][:2]
+    client.post(f"{url}/points/validate", json={"id": first["id"]})
+    client.post(f"{url}/points/delete", json={"id": second["id"]})
+    with store.db() as c:
+        c.execute("INSERT INTO frames VALUES (?, 1.5, '[]')", [video_id])
+        before = pts.load(c, video_id)
+
+    copy = client.post(f"{url}/recommencer").json()
+    assert copy["name"] == "Match d'été (essai 2)" and copy["players"][0] == "Zoé" and copy["ready"] and copy["analysed"]
+    assert copy["points"] == {"propose": len(before), "valide": 0}  # le point supprimé est de nouveau proposé
+    again = client.post(f"/api/videos/{copy['id']}/recommencer").json()
+    assert again["name"] == "Match d'été (essai 3)" and again["copy_of"] == video_id
+    # Ce qu'on fait dans l'essai ne change pas l'original, et n'apprend pas deux fois la même chose.
+    point = client.get(f"/api/videos/{copy['id']}/points").json()["points"][0]
+    client.post(f"/api/videos/{copy['id']}/points/validate", json={"id": point["id"]})
+    with store.db() as c:
+        assert pts.load(c, video_id) == before and pts.checked(c) == 1
+        assert c.execute("SELECT count(*) FROM frames WHERE video_id = ?", [copy["id"]]).fetchone()[0] == 1
+    assert client.post("/api/videos", json={"path": str(clip)}).json()["id"] == video_id
+    # L'original oublié, l'essai garde sa vidéo et devient un match comme les autres.
+    client.delete(url)
+    left = client.get(f"/api/videos/{copy['id']}").json()
+    assert left["ready"] and left["analysed"] and left["copy_of"] is None and left["points"]["valide"] == 1
+
+
+def test_only_an_analysed_match_can_be_started_over(client, clip):
+    video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
+    wait(client, video_id)
+    assert client.post(f"/api/videos/{video_id}/recommencer").status_code == 400
+    assert client.post("/api/videos/99/recommencer").status_code == 404
+
+
 def test_measures_hold_the_match_and_nothing_personal(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"

@@ -2,8 +2,10 @@
 
 import csv
 import io
+import itertools
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -230,7 +232,7 @@ def add_video(body: NewVideo):
         raise HTTPException(400, f"Fichier introuvable : {path}")
     path = path.resolve()
     with db() as c:
-        known = c.execute("SELECT id FROM videos WHERE path = ?", [str(path)]).fetchone()
+        known = c.execute("SELECT id FROM videos WHERE path = ? ORDER BY copy_of IS NOT NULL, id", [str(path)]).fetchone()
         if known:
             return describe(c, known["id"])
     try:
@@ -249,6 +251,33 @@ def add_video(body: NewVideo):
         result = describe(c, video_id)
     runner.wake.set()
     return result
+
+
+@app.post("/api/videos/{video_id}/recommencer")
+def start_over(video_id: int):
+    """Le même match à part, sans les corrections : la découpe repart de zéro, l'original n'est pas touché."""
+    with db(alone=True) as c:
+        video, home = find(c, video_id), folder(video_id)
+        if not (home / "lecture.mp4").exists() or not (home / "tracks.npz").exists():
+            raise HTTPException(400, "Analyse d'abord ce match.")
+        names = {r["name"] for r in c.execute("SELECT name FROM videos")}
+        plain = re.sub(r" \(essai \d+\)$", "", video["name"])
+        name = next(n for k in itertools.count(2) if (n := f"{plain} (essai {k})") not in names)
+        kept = "path, info, content, calibration, players, match_start, margin_before, margin_after, frames_by"
+        copy = c.execute(
+            f"INSERT INTO videos (name, copy_of, {kept}) SELECT ?, coalesce(copy_of, id), {kept} FROM videos WHERE id = ?",
+            [name, video_id],
+        ).lastrowid
+        c.execute("INSERT INTO frames SELECT ?, t, people FROM frames WHERE video_id = ?", [copy, video_id])
+        for file in ("tracks.npz", "hits.npy"):
+            if (home / file).exists():
+                shutil.copyfile(home / file, folder(copy) / file)
+        try:
+            os.link(home / "lecture.mp4", folder(copy) / "lecture.mp4")  # un fichier, deux noms : aucune place en plus
+        except OSError:
+            shutil.copyfile(home / "lecture.mp4", folder(copy) / "lecture.mp4")
+        pts.segment(c, copy, 0)
+        return describe(c, copy)
 
 
 @app.get("/api/videos/{video_id}")

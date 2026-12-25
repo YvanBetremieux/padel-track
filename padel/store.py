@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS videos (
     frames_by TEXT,                          -- modèle qui a analysé les images gardées
     ahead INTEGER NOT NULL DEFAULT 0,        -- points à garder d'avance pendant qu'on valide ; 0 : rien d'automatique
     by_hand INTEGER NOT NULL DEFAULT 0,      -- découpé à la main : le logiciel n'ajoute plus de points
+    copy_of INTEGER REFERENCES videos ON DELETE SET NULL,  -- match recommencé à part : l'original
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -117,6 +118,7 @@ def setup() -> bool:
             ("videos", "frames_by", "TEXT"),
             ("videos", "ahead", "INTEGER NOT NULL DEFAULT 0"),
             ("videos", "by_hand", "INTEGER NOT NULL DEFAULT 0"),
+            ("videos", "copy_of", "INTEGER REFERENCES videos ON DELETE SET NULL"),
             ("points", "forced_by", "INTEGER"),
         ]:
             if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
