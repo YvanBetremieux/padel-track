@@ -194,7 +194,7 @@ def test_a_forced_error_names_who_forced_it(client, clip):
     assert [p["a_provoque"] for p in stats["players"]] == [1, 0, 0, 0]
     assert [p["provoquee"] for p in stats["players"]] == [0, 0, 1, 1]
     lines = client.get(f"{url}/points.csv").text.splitlines()
-    assert lines[1].endswith("Joueur 3;Faute provoquée;Joueur 1") and lines[2].endswith("Joueur 4;Faute provoquée;")
+    assert lines[1].endswith("Joueur 3;Faute provoquée;Joueur 1;") and lines[2].endswith("Joueur 4;Faute provoquée;;")
 
     # Coupé en deux, le point garde son issue et son provoqueur sur la seconde partie seulement.
     first = client.get(f"{url}/points").json()["points"][0]
@@ -385,8 +385,13 @@ def test_an_analysis_can_be_continued(client, scanned):
 
     whole = analyse()
     assert whole["entier"] and (whole["debut"], whole["fin"]) == (0, 300)
-    assert len(asked) == 2 and asked[0] == (0, pytest.approx(trial["debut"], abs=0.5))
-    assert asked[1][0] >= longer["fin"] - 0.5 and asked[1][1] == 300
+    before, later = [s for s in asked if s[0] < 60], [s for s in asked if s[0] >= 60]
+    assert (before[0][0], before[-1][1]) == (0, pytest.approx(trial["debut"], abs=0.5))
+    assert later[0][0] >= longer["fin"] - 0.5 and later[-1][1] == 300
+    assert all(a[1] == pytest.approx(b[0], abs=0.01) for x in (before, later) for a, b in zip(x, x[1:]))
+    final = client.get(f"{url}/points").json()["points"]
+    assert {p["id"] for p in points} <= {p["id"] for p in final if p["status"] == "valide"}
+    assert all(any(min(p["end"], b) - max(p["start"], a) > 1 for p in final) for a, b in MATCH_300.rallies)
     assert client.post(f"{url}/analyse", json={"points": 3}).status_code == 400  # déjà jusqu'au bout
 
 
@@ -446,6 +451,56 @@ def test_points_arrive_while_others_are_being_checked(client, scanned, monkeypat
     assert [(p["id"], p["start"], p["end"]) for p in after[: len(before)]] == [(p["id"], p["start"], p["end"]) for p in before]
     assert all(a["end"] <= b["start"] + 0.01 for a, b in zip(after, after[1:]))
     assert after[0]["status"] == "valide"
+
+
+def test_a_whole_match_gives_its_first_points_early(client, scanned, monkeypatch):
+    """Lancé de zéro : on valide le début pendant que la suite s'analyse, même après un arrêt."""
+    video_id, asked, analyse = scanned
+    url = f"/api/videos/{video_id}"
+    monkeypatch.setattr("padel.worker.FIRST", 100)
+    monkeypatch.setattr("padel.worker.BACK", 40)
+    run, seen = padel.detect.Detector.run, []
+
+    def meanwhile(self, source, start, end):
+        now = client.get(f"{url}/points").json()["points"]
+        if now and not any(p["status"] == "valide" for p in now):
+            client.post(f"{url}/points/validate", json={"id": now[0]["id"]})
+        for old in seen[-1:]:  # ce qui est dans la liste y reste, sans bouger
+            assert [(p["id"], p["start"], p["end"]) for p in now[: len(old)]] == [(p["id"], p["start"], p["end"]) for p in old]
+        seen.append(now)
+        if len(seen) == 9:
+            raise OSError("arrêt")
+        yield from run(self, source, start, end)
+
+    monkeypatch.setattr(padel.detect.Detector, "run", meanwhile)
+    with pytest.raises(OSError):
+        analyse()
+    with store.db() as c:
+        job = c.execute("SELECT * FROM jobs ORDER BY id DESC").fetchone()
+        assert not json.loads(job["result"])["entier"]  # arrêtée ici, il resterait une suite à chercher
+        Job(job["id"]).run()
+    points = client.get(f"{url}/points").json()["points"]
+    assert not any(seen[:5]) and len(seen[6]) >= 1  # rien avant 100 s, puis au fur et à mesure
+    assert len({len(x) for x in seen}) >= 4 and len(points) > len(seen[8])
+    assert points[0]["status"] == "valide" and all(a["end"] <= b["start"] + 0.01 for a, b in zip(points, points[1:]))
+    assert all(any(min(p["end"], b) - max(p["start"], a) > 1 for p in points) for a, b in MATCH_300.rallies)
+    assert client.get(url).json()["jobs"][0]["result"]["entier"]
+
+    # Relancé une fois fini : rien n'est relu, seuls les points non vérifiés sont refaits.
+    monkeypatch.setattr(padel.detect.Detector, "run", run)
+    assert analyse()["entier"] and not asked
+    again = client.get(f"{url}/points").json()["points"]
+    assert again[0] == points[0] and abs(len(again) - len(points)) <= 1
+
+
+def test_a_whole_match_cut_by_hand_gets_no_points(client, scanned):
+    video_id, asked, analyse = scanned
+    url = f"/api/videos/{video_id}"
+    client.post(f"{url}/main", json={"on": True})
+    one = client.post(f"{url}/points/cut", json={"start": 5, "end": 9}).json()["show"]
+    assert analyse()["entier"]
+    assert [p["id"] for p in client.get(f"{url}/points").json()["points"]] == [one]
+    assert len(client.post(f"{url}/main", json={"on": False}).json()["jobs"]) and len(client.get(f"{url}/points").json()["points"]) > 5
 
 
 def test_the_next_points_are_kept_ahead(client, scanned, monkeypatch):
@@ -638,7 +693,8 @@ def test_a_double_fault_is_the_servers_and_gives_the_point_away(client, clip):
     stats = client.get(f"{url}/stats").json()
     assert stats["teams"] == [1, 0] and stats["sans_issue"] == 0
     assert [(p["double_faute"], p["directe"]) for p in stats["players"]] == [(0, 0), (0, 0), (1, 0), (0, 0)]
-    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 3;Double faute;")
+    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 3;Double faute;;oui")
+    assert stats["premieres_ratees"] == 1  # avant une double faute, la première balle a forcément été ratée
 
     wait(client, video_id)
     client.post(f"{url}/export", json={"quoi": "joueurs", "joueurs": [3], "issues": ["double_faute"]})
@@ -646,6 +702,33 @@ def test_a_double_fault_is_the_servers_and_gives_the_point_away(client, clip):
     job = next(j for j in client.get(url).json()["jobs"] if j["kind"] == "export")
     assert job["status"] == "fini" and job["result"]["clips"] == 1
     assert [f.name for f in (store.folder(video_id) / "export").rglob("001_double_faute_*.mp4")]
+
+
+def test_a_missed_first_serve_stays_with_the_start_of_the_point(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    first = client.get(f"{url}/points").json()["points"][0]
+
+    def do(action, **body):
+        answer = client.post(f"{url}/points/{action}", json=body)
+        assert answer.status_code == 200, answer.text
+        return [p["first_fault"] for p in answer.json()["points"]]
+
+    assert do("set", id=first["id"], first_fault=True)[0] == 1
+    assert do("set", id=first["id"], player=1, outcome="gagnant")[0] == 1
+    assert do("split", id=first["id"], at=(first["start"] + first["end"]) / 2)[:2] == [1, 0]
+    assert do("merge", id=first["id"])[:2] == [1, 0]
+    assert do("undo")[:2] == [1, 0] and do("undo")[:2] == [1, 0]
+    do("validate", id=first["id"])
+    stats = client.get(f"{url}/stats").json()
+    assert stats["premieres_ratees"] == 1 and stats["players"][0]["gagnant"] == 1
+    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 1;Coup gagnant;;oui")
+    assert do("set", id=first["id"], first_fault=False)[0] == 0
+
+    client.post(f"{url}/main", json={"on": True})
+    last = client.get(f"{url}/points").json()["points"][-1]["end"]
+    assert do("cut", start=last + 2, end=last + 5, first_fault=True)[-1] == 1
+    assert do("cut", start=last + 2.2, end=last + 5)[-1] == 1  # refait : ce qu'on en a dit reste
 
 
 def test_measures_hold_the_match_and_nothing_personal(client, clip):
@@ -701,7 +784,7 @@ def test_data_of_an_older_copy_is_found(tmp_path, monkeypatch):
 
 def test_older_database_and_calibration_still_work(tmp_path, monkeypatch, clip):
     monkeypatch.setattr(store, "DATA", tmp_path)
-    recent = ("match_start", "margin_", "learned", "cut_from", "frames_by", "forced_by", "ahead", "by_hand")
+    recent = ("match_start", "margin_", "learned", "cut_from", "frames_by", "forced_by", "ahead", "by_hand", "copy_of", "first_fault")
     old = "\n".join(x for x in store.SCHEMA.splitlines() if not any(name in x for name in recent))
     points = {n: list(SMALL.project([(x, y, 0)])[0]) for n, (x, y) in EXACT.items()}
     saved = json.dumps({"points": {**points, "coin_pg": [40, 280]}})  # repère qui n'existe plus

@@ -14,7 +14,7 @@ from padel.tracks import (
 
 OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": "Faute provoquée", "double_faute": "Double faute"}
 FIELDS = (
-    "id", "start", "end", "status", "manual", "player", "outcome", "forced_by",
+    "id", "start", "end", "status", "manual", "player", "outcome", "forced_by", "first_fault",
     "near_team", "near_swap", "far_swap", "locked",
 )  # fmt: skip
 
@@ -38,8 +38,8 @@ def played(c: sqlite3.Connection, video_id: int, *statuses: str) -> list[dict]:
 
 
 def _save(c: sqlite3.Connection, video_id: int, point: dict) -> None:
-    row = {"status": "propose", "manual": 0, "player": None, "outcome": None, "forced_by": None, "near_team": 1,
-           "near_swap": 0, "far_swap": 0, "locked": 0, "id": None, **point}  # fmt: skip
+    row = {"status": "propose", "manual": 0, "player": None, "outcome": None, "forced_by": None, "first_fault": 0,
+           "near_team": 1, "near_swap": 0, "far_swap": 0, "locked": 0, "id": None, **point}  # fmt: skip
     marks = ", ".join("?" * (len(FIELDS) + 1))
     c.execute(
         f"INSERT OR REPLACE INTO points ({', '.join(FIELDS)}, video_id) VALUES ({marks})",
@@ -163,6 +163,13 @@ def withdraw(c: sqlite3.Connection, video_id: int) -> None:
     c.execute("DELETE FROM points WHERE video_id = ? AND status = 'propose' AND manual = 0", [video_id])
 
 
+def start_again(c: sqlite3.Connection, video_id: int) -> None:
+    """Le match entier est repris du début : seuls restent les points que quelqu'un a vérifiés ou retouchés."""
+    withdraw(c, video_id)
+    c.execute("DELETE FROM proposals WHERE video_id = ?", [video_id])
+    c.execute("DELETE FROM undo WHERE video_id = ?", [video_id])  # annuler ferait revenir les anciens
+
+
 def publish(c: sqlite3.Connection, video_id: int, spans: list, tracks: Tracks, room: int, cut_from: int) -> list:
     """Ajoute au plus `room` points à la suite, sans rien changer aux autres : on peut être en train de les vérifier.
 
@@ -224,8 +231,8 @@ def undo(c: sqlite3.Connection, video_id: int) -> int | None:
     last = c.execute("SELECT * FROM undo WHERE video_id = ? ORDER BY id DESC LIMIT 1", [video_id]).fetchone()
     if last is None:
         raise BadEdit("Rien à annuler.")
-    # « forced_by » manque aux états enregistrés avant son ajout.
-    before, restored = load(c, video_id), [{"forced_by": None, **p} for p in json.loads(last["points"])]
+    # Ces champs manquent aux états enregistrés avant leur ajout.
+    before, restored = load(c, video_id), [{"forced_by": None, "first_fault": 0, **p} for p in json.loads(last["points"])]
     c.execute("DELETE FROM points WHERE video_id = ?", [video_id])
     for point in restored:
         _save(c, video_id, point)
@@ -269,7 +276,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
 
     if action == "set":
         was = point["start"], point["end"]
-        for key in ("player", "outcome", "forced_by", "start", "end"):
+        for key in ("player", "outcome", "forced_by", "first_fault", "start", "end"):
             if key in body:
                 point[key] = body[key]
         point["manual"] = 1  # une nouvelle découpe ne doit pas effacer cette correction
@@ -298,15 +305,16 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
         at = float(body["at"])
         if not point["start"] + 0.5 < at < point["end"] - 0.5:
             raise BadEdit("Place la lecture à l'intérieur du point pour le couper.")
-        # L'issue est celle de la dernière balle : elle reste sur la seconde partie.
+        # L'issue est celle de la dernière balle : elle reste sur la seconde partie. Le service, sur la première.
         changed = [
             {**point, "end": at, "player": None, "outcome": None, "forced_by": None, "status": "propose", "manual": 1},
-            {**point, "id": None, "start": at, "status": "propose", "manual": 1},
+            {**point, "id": None, "start": at, "first_fault": 0, "status": "propose", "manual": 1},
         ]
     elif action == "merge":
         if after is None:
             raise BadEdit("Pas de point suivant à fusionner.")
         changed = [{**after, "id": point["id"], "start": point["start"], "end": max(point["end"], after["end"]),
+                    "first_fault": max(point["first_fault"], after["first_fault"]),
                     "near_team": point["near_team"], "status": "propose", "manual": 1}]  # fmt: skip
     elif action == "swap":
         side = {"near": "near_swap", "far": "far_swap"}[body["side"]]
@@ -330,6 +338,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
 def _known(point: dict) -> None:
     if point["player"] not in (None, 1, 2, 3, 4) or point["outcome"] not in (None, *OUTCOMES):
         raise BadEdit("Joueur ou issue inconnus.")
+    point["first_fault"] = int(bool(point["first_fault"]))
 
 
 def _cut(c: sqlite3.Connection, video_id: int, points: list[dict], body: dict) -> int:
@@ -357,6 +366,7 @@ def _cut(c: sqlite3.Connection, video_id: int, points: list[dict], body: dict) -
         "id": known.get("id"), "start": round(start, 2), "end": round(end, 2), "status": "valide", "manual": 1,
         "near_team": before[-1]["near_team"] if before else 1,
         **{key: body.get(key, known.get(key)) for key in ("player", "outcome")},
+        "first_fault": body.get("first_fault", known.get("first_fault", 0)),
     }  # fmt: skip
     _known(point)
     if all(point[key] == known.get(key) for key in ("player", "outcome")):
@@ -434,6 +444,11 @@ def quality(c: sqlite3.Connection, video_id: int) -> dict | None:
     return {"jusqua": limit, **compare([tuple(r) for r in proposed], truth)}
 
 
+def second_ball(point: dict) -> bool:
+    """La première balle de service a-t-elle été ratée ? C'est toujours le cas avant une double faute."""
+    return bool(point["first_fault"]) or point["outcome"] == "double_faute"
+
+
 def stats(c: sqlite3.Connection, video_id: int) -> dict:
     points = played(c, video_id, "valide")
     names = get_video(c, video_id)["players"]
@@ -458,6 +473,7 @@ def stats(c: sqlite3.Connection, video_id: int) -> dict:
         "points": len(points),
         "a_valider": len(played(c, video_id, "propose")),
         "sans_issue": sum(not (p["player"] and p["outcome"]) for p in points),
+        "premieres_ratees": sum(second_ball(p) for p in points),
         "sans_provoqueur": sum(p["outcome"] == "provoquee" and p["player"] and not p["forced_by"] for p in points),
         "temps_de_jeu": round(sum(lengths), 1),
         "duree_moyenne": round(sum(lengths) / len(lengths), 1) if lengths else 0,

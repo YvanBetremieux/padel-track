@@ -90,9 +90,11 @@ export function analysis(video) {
 
 /** « Chercher les x points suivants » : ils arrivent dans la liste un par un. Rien s'il ne reste plus de vidéo. */
 export function nextPoints(video, { refresh, main = true }) {
-  const ALL = 1000, done = analysis(video), running = ['attente', 'en cours'].includes(activeJob(video, 'analyse')?.status);
-  if (!done || video.by_hand || (done.left < 1 && !running)) return null;
-  const { result } = done, found = video.points.propose + video.points.valide;
+  const ALL = 1000, done = analysis(video), job = activeJob(video, 'analyse'), whole = !!job?.params.entier;
+  const running = ['attente', 'en cours'].includes(job?.status);
+  if (running && !whole && !job.params.points) return null; // un essai donne tous ses points à la fin
+  if (video.by_hand || (!running && (!done || done.left < 1))) return null;
+  const result = done?.result, found = video.points.propose + video.points.valide;
   const box = h('div', { class: 'stack', style: { gap: '8px' } });
   const say = (...text) => h('p', { class: 'muted small' }, ...text);
   const draw = () => {
@@ -106,6 +108,11 @@ export function nextPoints(video, { refresh, main = true }) {
     });
     const auto = count !== ALL && h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: running || video.ahead ? video.ahead > 0 : wish, onchange: (e) => change(count, e.target.checked) }),
       h('span', {}, `Garder ${video.ahead || count} points d’avance pendant que je valide`));
+    if (whole && running) {
+      return fill(box, h('p', { class: 'small' }, video.points.propose + video.points.valide
+        ? 'Le match entier est en cours d’analyse : les points arrivent dans la liste au fur et à mesure. Tu peux valider en même temps.'
+        : 'Le match entier est en cours d’analyse. Les premiers points arriveront dans l’onglet Points après environ 5 minutes de match lues, le temps de comprendre qui sert.'));
+    }
     if (running) {
       return fill(box, h('p', { class: 'small' }, 'Recherche en cours : chaque point arrive dans la liste dès qu’il est prêt. Tu peux valider en même temps.'), auto);
     }

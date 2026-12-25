@@ -10,7 +10,7 @@ const speed = (key) => +(localStorage.getItem(`vitesse-${key}`) ?? SPEEDS[key][2
 export function handView(root, video, { refresh, go }) {
   const player = new Player(video), { media } = player;
   player.overlay = false;
-  let points = [], canUndo = false, begun = null, target = null;
+  let points = [], canUndo = false, begun = null, target = null, missed = false; // missed : première balle ratée, dans le point en cours
 
   const title = h('div', { class: 'row title' }), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), list = h('div', { class: 'panel list' });
   const line = matchLine(player, (t) => { player.seek(t); });
@@ -48,6 +48,7 @@ export function handView(root, video, { refresh, go }) {
 
   function begin() {
     begun = Math.max(0, player.time - REACTION * media.playbackRate);
+    missed = false;
     player.play();
     draw();
   }
@@ -55,7 +56,7 @@ export function handView(root, video, { refresh, go }) {
     const end = player.time - REACTION * media.playbackRate;
     // Revenu en arrière, ou appuyé deux fois : c'est le service qu'on replace.
     if (end < begun + 0.3) return begin();
-    const cut = { start: begun, end, ...extra };
+    const cut = { start: begun, end, ...(missed && { first_fault: true }), ...extra };
     begun = target = null;
     draw();
     push(async () => {
@@ -73,6 +74,11 @@ export function handView(root, video, { refresh, go }) {
     const p = find(target), n = forcers(p)[rank];
     if (n) accept(await edit('set', { id: p.id, forced_by: p.forced_by === n ? null : n }));
   });
+  /** Pendant le point, note la première balle ratée sans l'arrêter. Après, sur le dernier point. */
+  const fault = () => {
+    if (begun !== null) { missed = !missed; return draw(); }
+    push(async () => { const p = find(target); if (p && p.outcome !== 'double_faute') accept(await edit('set', { id: p.id, first_fault: !p.first_fault })); });
+  };
   const change = (action, extra = {}) => () => push(async () => { if (find(target)) accept(await edit(action, { id: target, ...extra })); });
 
   function open(point) {
@@ -101,7 +107,7 @@ export function handView(root, video, { refresh, go }) {
   };
   ACTIONS.Delete = ACTIONS.Backspace;
   const keys = (e) => {
-    const hit = pressed(e), action = hit && (video.by_hand ? verdictKey(hit, { choose, force }) ?? ACTIONS[hit.key] : hit.key === 'Enter' && (() => enable(true)));
+    const hit = pressed(e), action = hit && (video.by_hand ? verdictKey(hit, { choose, force, fault }) ?? ACTIONS[hit.key] : hit.key === 'Enter' && (() => enable(true)));
     if (!action || (e.repeat && !hit.key.startsWith('Arrow'))) return;
     e.preventDefault();
     if (document.activeElement !== document.body) document.activeElement.blur(); // sinon Entrée réactive le dernier bouton cliqué
@@ -155,8 +161,8 @@ export function handView(root, video, { refresh, go }) {
     fill(panel,
       h('div', { class: 'row' },
         h('button', { class: 'main big', onclick: ACTIONS.Enter }, live ? 'Le point est fini' : 'Le point commence', h('kbd', {}, 'Entrée')),
-        h('span', { class: 'muted small' }, live ? 'Une touche ci-dessous finit aussi le point, et le note en même temps.' : 'Appuie au moment du service. Je garde 1 seconde avant, et 1 après la fin.')),
-      h('div', { class: 'stack', style: { gap: '8px' } }, verdict(live ? null : point, names, { off: !live && !point, choose })),
+        h('span', { class: 'muted small' }, live ? 'Une touche de joueur ou d’issue finit aussi le point, et le note en même temps. B n’arrête pas le point.' : 'Appuie au moment du service. Je garde 1 seconde avant, et 1 après la fin.')),
+      h('div', { class: 'stack', style: { gap: '8px' } }, verdict(live ? { first_fault: missed } : point, names, { off: !live && !point, choose, fault })),
       h('div', { class: 'row tools' },
         live ? tool('Annuler ce début', 'Z', cancel) : tool('Annuler', 'Z', ACTIONS.z, !canUndo),
         tool('Supprimer', '⌫', change('delete'), live || !point),

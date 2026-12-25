@@ -27,6 +27,9 @@ from padel.video import concat, encode
 FPS = 6  # comme padel.detect, dont l'import est lent
 STEP, EXTRA = 10, 60  # secondes : un essai se prolonge par tranches, jusqu'à cette limite de chaque côté
 SLICE = 20  # secondes de vidéo entre deux livraisons de points
+# Match entier : personne n'attend le tout dernier point trouvé, alors on lit un peu plus loin avant de les donner. Sur un
+# vrai match, ils sont ainsi aussi justes que si tout avait été lu d'avance : les services se lisent les uns par les autres.
+FIRST, BACK = 300, 120  # secondes de match à lire avant les premiers points, puis après chacun
 
 
 class Job:
@@ -84,8 +87,9 @@ class Job:
         court, content = Court.from_dict(self.video["calibration"]["court"]), tuple(self.video["content"])
         if not p.get("commence"):
             # Les images au-delà des derniers points donnés servent à chercher les suivants.
-            self.sort_out(court, start, length if p.get("points") else end)
+            same = self.sort_out(court, start, length if p.get("points") else end)
             p["commence"] = True
+            p["neuf"] = p.get("entier", False) and not (same and self.continues(start))
             with db() as c:
                 c.execute("UPDATE jobs SET params = ? WHERE id = ?", [json.dumps(p), self.id])
         text = "Chargement du modèle"
@@ -95,31 +99,30 @@ class Job:
         detector = Detector(p["model"], court, content)
         self.count, self.scanned, self.elapsed, self.spent = 0, 0.0, 0.0, Counter()
 
+        if p.get("points") or p.get("entier"):
+            return self.search(detector, start, p.get("points"))
         for span in self.missing(start, end):
             self.scan(detector, *span)
-        if p.get("points"):
-            return self.search(detector, start, p["points"])
-        tracks, whole = self.follow(), p.get("entier", False)
-        if not whole:
-            # Un essai s'arrête rarement entre deux points : on le prolonge pour ne pas en couper un.
-            low, high = start, end
-            first, last = max(self.video["match_start"], start - EXTRA), min(length, end + EXTRA)
-            while True:
-                with db() as c:
-                    activity = pts.get_activity(c, video_id, tracks)
-                begun, going = unfinished(activity, start, end, self.video["sensitivity"])
-                if going and high < last - 0.5:
-                    span = high, min(high + STEP, last)
-                    high = span[1]
-                elif begun and low > first + 0.5:
-                    span = max(low - STEP, first), low
-                    low = span[0]
-                else:
-                    break
-                self.scan(detector, *span, "Un point est en cours, l'essai continue jusqu'au bout")
-                tracks = self.follow()
-            start, end = self.trim(tracks, activity, start, end)
+        tracks = self.follow()
+        # Un essai s'arrête rarement entre deux points : on le prolonge pour ne pas en couper un.
+        low, high = start, end
+        first, last = max(self.video["match_start"], start - EXTRA), min(length, end + EXTRA)
+        while True:
+            with db() as c:
+                activity = pts.get_activity(c, video_id, tracks)
+            begun, going = unfinished(activity, start, end, self.video["sensitivity"])
+            if going and high < last - 0.5:
+                span = high, min(high + STEP, last)
+                high = span[1]
+            elif begun and low > first + 0.5:
+                span = max(low - STEP, first), low
+                low = span[0]
+            else:
+                break
+            self.scan(detector, *span, "Un point est en cours, l'essai continue jusqu'au bout")
             tracks = self.follow()
+        start, end = self.trim(tracks, activity, start, end)
+        tracks = self.follow()
         tracks.save(folder(video_id) / "tracks.npz")
         with db() as c:
             sound = pts.get_activity(c, video_id, tracks).sound
@@ -130,7 +133,7 @@ class Job:
         with db() as c:
             pts.segment(c, video_id, self.video["sensitivity"])
             c.execute("DELETE FROM undo WHERE video_id = ?", [video_id])  # annuler ne doit pas vider l'analyse
-        return self.report(detector, tracks, start, end, whole)
+        return self.report(detector, tracks, start, end, False)
 
     def report(self, detector, tracks: Tracks, start: float, end: float, whole: bool) -> dict:
         speed, count = self.scanned / self.elapsed if self.count else None, self.count
@@ -151,7 +154,17 @@ class Job:
             "les_4": round(100 * float(seen.all(1).mean()), 1),
         }
 
-    def sort_out(self, court: Court, start: float, end: float) -> None:
+    def continues(self, start: float) -> bool:
+        """Le match entier prolonge-t-il l'analyse précédente ? Ses points sont alors gardés tels quels."""
+        with db() as c:
+            row = c.execute(
+                "SELECT result FROM jobs WHERE video_id = ? AND kind = 'analyse' AND status = 'fini' ORDER BY id DESC LIMIT 1",
+                [self.video["id"]],
+            ).fetchone()
+        last = json.loads(row["result"]) if row and row["result"] else None
+        return last is not None and not last.get("entier") and last["debut"] <= start + 1
+
+    def sort_out(self, court: Court, start: float, end: float) -> bool:
         """Garde les images déjà analysées de cet intervalle, si le modèle et le terrain n'ont pas changé."""
         video_id = self.video["id"]
         with db() as c:
@@ -173,6 +186,7 @@ class Job:
                 "DELETE FROM frames WHERE video_id = ? AND (? OR t < ? OR t >= ?)", [video_id, not same, start, end]
             )
             c.execute("UPDATE videos SET frames_by = ? WHERE id = ?", [self.params["model"], video_id])
+        return same
 
     def missing(self, start: float, end: float) -> list[tuple[float, float]]:
         """Parties de l'intervalle sans image analysée : tout, la suite, ou ce qu'un arrêt a laissé."""
@@ -186,26 +200,33 @@ class Job:
         spans = [(start, known[0])] + [(a + 1e-3, b) for a, b in zip(known, [*known[1:], end])]
         return [(a, b) for a, b in spans if b - a > 1]
 
-    def search(self, detector, start: float, wanted: int) -> dict:
-        """Avance jusqu'à `wanted` nouveaux points, ou la fin de la vidéo.
+    def search(self, detector, start: float, wanted: int | None) -> dict:
+        """Avance jusqu'à `wanted` nouveaux points, ou la fin de la vidéo. Sans `wanted`, c'est le match entier.
 
         Chaque point entre dans la liste dès qu'il est terminé, et n'y change plus. Les suivants profitent de ce que
         les corrections faites entre-temps ont appris.
         """
         p, video_id, length = self.params, self.video["id"], self.video["info"]["duration"]
-        follower, read = Follower(), -1.0
+        entire, wanted = wanted is None, wanted or 10**6
+        follower, read, high = Follower(), -1.0, start
         found, first, learning = p.get("trouves", 0), None, True
         while True:
+            # Tout est lu jusqu'à `high`. Au-delà peut se trouver un essai fait plus loin dans le match.
+            gap = next((g for g in self.missing(high, length) if g[1] - g[0] > 1), None)
+            high, over = gap[0] if gap else length, gap is None
             with db() as c:
-                rows = c.execute("SELECT t, people FROM frames WHERE video_id = ? AND t > ? ORDER BY t", [video_id, read])
+                rows = c.execute(
+                    "SELECT t, people FROM frames WHERE video_id = ? AND t > ? AND t < ? ORDER BY t", [video_id, read, high]
+                )
                 frames = [(r["t"], json.loads(r["people"])) for r in rows]
             tracks = follower.add(frames)
+            first = high if first is None else first
             if not len(tracks.t):
-                raise ValueError("Aucune image lue sur cet intervalle.")
+                if over:
+                    raise ValueError("Aucune image lue sur cet intervalle.")
+                high = self.advance(detector, high, gap[1], first, found, wanted, entire)
+                continue
             read = float(tracks.t[-1])
-            high = min(length, read + 1 / FPS)
-            over = length - high < 1
-            first = first or high
             if learning:  # que la découpe profite de toutes les corrections faites jusqu'ici
                 learning = False
                 with db() as c:
@@ -218,13 +239,18 @@ class Job:
                 self.video = get_video(c, video_id)  # les réglages ont pu changer pendant la recherche
                 activity = pts.get_activity(c, video_id, tracks)
                 spans, cut_from = pts.propose(c, self.video, activity, self.video["sensitivity"])
-                since, margin = pts.proposed(c, video_id), pts.around(self.video, activity.sound)[1]
+                since, margin = 0 if p.get("neuf") else pts.proposed(c, video_id), pts.around(self.video, activity.sound)[1]
                 # Un point n'est terminé que si l'on voit la pause qui le suit.
                 done = [
                     (a, min(b, length))
                     for a, b in spans
-                    if (a + b) / 2 > since and (over or max(b, b - margin + LULL) < high)
+                    if (a + b) / 2 > since and (over or max(b, b - margin + (BACK if entire else LULL)) < high)
                 ]
+                if self.video["by_hand"] or (entire and not over and high - start < FIRST):
+                    done = []
+                if p.get("neuf") and (done or over):
+                    p["neuf"] = False
+                    pts.start_again(c, video_id)
                 count = len(pts.load(c, video_id))
                 done = pts.publish(c, video_id, done, tracks, wanted - found, cut_from)
                 found += len(pts.load(c, video_id)) - count
@@ -235,6 +261,8 @@ class Job:
                     until = length if finished else round(min([done[-1][1] + LULL, high, *following]), 2)
                     known = tracks.before(until + 1e-6)
                     known.save(folder(video_id) / "tracks.npz")
+                    if self.video["by_hand"]:  # rien n'est ajouté à la liste, seulement de quoi mesurer la découpe
+                        pts.segment(c, video_id, self.video["sensitivity"])
                     whole = finished and start <= self.video["match_start"] + 1
                     self.result, p["trouves"] = self.report(detector, known, start, until, whole), found
                     c.execute(
@@ -243,10 +271,22 @@ class Job:
                     )
             if found >= wanted or finished:
                 return self.result
-            step = min(length - high, SLICE)
-            ratio = [max(found / wanted, (t - first) / (length - first)) for t in (high, high + step)]
-            text = f"{found} point{'s' if found > 1 else ''} ajouté{'s' if found > 1 else ''} à la liste"
-            self.scan(detector, high, high + step, f"{text}, la recherche continue" if found else "Recherche des points suivants", tuple(ratio))
+            high = self.advance(detector, high, gap[1], first, found, wanted, entire)
+
+    def advance(
+        self, detector, high: float, limit: float, first: float, found: int, wanted: int, entire: bool
+    ) -> float:
+        """Lit la tranche suivante, jusqu'à `limit` au plus, et dit où elle finit."""
+        length, to = self.video["info"]["duration"], min(limit, high + SLICE)
+        ratio = [max(found / wanted, (t - first) / (length - first)) for t in (high, to)]
+        text = f"{found} point{'s' if found > 1 else ''} ajouté{'s' if found > 1 else ''} à la liste"
+        if entire:
+            left = f", encore {duration((length - high) * self.elapsed / self.scanned)}" if self.scanned else ""
+            text = (text if found else "Recherche des premiers points") + left
+        else:
+            text = f"{text}, la recherche continue" if found else "Recherche des points suivants"
+        self.scan(detector, high, to, text, tuple(ratio))
+        return to
 
     def scan(
         self, detector, start: float, end: float, note: str = "", part: tuple[float, float] = (0.0, 1.0)

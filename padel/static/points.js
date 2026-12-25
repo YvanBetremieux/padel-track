@@ -134,6 +134,7 @@ export function pointsView(root, video, { refresh, go }) {
     open(points.slice(index + 1).find(todo) ?? points.find(todo) ?? points[index]);
   };
   const force = (rank) => { const n = forcers(find(current))[rank]; if (n) choose('forced_by', n); };
+  const fault = () => { const p = find(current); if (p && p.outcome !== 'double_faute') send('set', { id: p.id, first_fault: !p.first_fault }); };
   const on = (action, extra = {}) => () => current && send(action, { id: current, ...extra });
 
   const ACTIONS = {
@@ -160,7 +161,7 @@ export function pointsView(root, video, { refresh, go }) {
   };
   const keys = (e) => {
     const hit = pressed(e), key = hit?.key;
-    const action = hit && (verdictKey(hit, { choose, force }) ?? ACTIONS[key]);
+    const action = hit && (verdictKey(hit, { choose, force, fault }) ?? ACTIONS[key]);
     if (!action || (e.repeat && !key.startsWith('Arrow'))) return;
     e.preventDefault();
     if (document.activeElement !== document.body) document.activeElement.blur(); // sinon Espace réactive le dernier bouton cliqué
@@ -218,7 +219,7 @@ export function pointsView(root, video, { refresh, go }) {
     panel.style.marginTop = '10px';
     fill(panel, 
       h('div', { class: 'stack', style: { gap: '8px' } },
-        verdict(point, names, { choose }),
+        verdict(point, names, { choose, fault }),
         h('div', { class: 'row' },
           h('button', { class: 'main', disabled: none, onclick: validate }, point?.status === 'valide' ? 'Validé, point suivant' : 'Valider et passer au suivant', h('kbd', {}, 'Entrée')),
           tool('Supprimer', '⌫', on('delete'), none), tool('Annuler', 'Z', () => send('undo'), !canUndo))),

@@ -36,7 +36,7 @@ export function analyseView(root, video, { refresh, go }) {
     const cost = result?.vitesse ? ` Environ ${long((60 * minutes) / result.vitesse)} de calcul.` : '';
     const more = nextPoints(video, { refresh });
     fill(right, 
-      more && h('div', { class: 'panel stack' }, h('h2', {}, 'Continuer'), more),
+      more && h('div', { class: 'panel stack' }, h('h2', {}, busy ? 'En cours' : 'Continuer'), more),
       h('div', { class: 'panel stack' },
         h('h2', {}, partial ? 'Recommencer autrement' : 'Rechercher les joueurs'),
         [['nano', 'Nano', 'le plus rapide'], ['small', 'Small', 'plus lent, plus précis']].map(([key, name, note]) =>
@@ -47,7 +47,7 @@ export function analyseView(root, video, { refresh, go }) {
         h('button', { class: result ? '' : 'main', disabled: busy || !video.ready, onclick: () => launch({ start: from(), duration: 60 * minutes })() }, `${partial ? 'Nouvel essai de' : 'Essayer sur'} ${minutes} minute${minutes > 1 ? 's' : ''}`),
         h('p', { class: 'muted small' }, 'L’essai part de l’instant affiché dans le lecteur, jamais avant le début du match. Il se prolonge un peu s’il coupe un point.' + (partial ? ' Il remplace l’essai actuel.' : cost)),
         h('button', { disabled: busy, onclick: launch({}) }, 'Analyser tout le match'),
-        h('p', { class: 'muted small' }, 'Ce qui est déjà analysé avec le même modèle n’est pas refait. Tu peux fermer la page pendant l’analyse. Si le logiciel s’arrête, elle reprend où elle en était.')),
+        h('p', { class: 'muted small' }, 'Les points arrivent au fur et à mesure : tu valides les premiers pendant que la suite s’analyse. Ce qui est déjà analysé avec le même modèle n’est pas refait. Tu peux fermer la page pendant l’analyse. Si le logiciel s’arrête, elle reprend où elle en était.')),
       result && h('div', { class: 'panel stack' },
         h('h3', {}, partial ? `Essai de ${clock(result.debut)} à ${clock(result.fin)}` : 'Match entier'),
         h('div', { class: 'figures' },
