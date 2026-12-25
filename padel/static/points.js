@@ -45,10 +45,10 @@ export function pointsView(root, video, { refresh, go }) {
     fill(following, next);
   }
   let waiting = null;
-  const compared = (l) => [
-    h('p', { class: 'muted small' }, `Corrections à faire sur tes ${l.points} points validés :`),
-    h('div', { class: 'figures' }, [[l.before, 'sans apprentissage'], [l.after, 'avec']].map(([count, text]) => h('div', {}, h('b', {}, number(count)), h('span', { class: 'muted small' }, text)))),
-  ];
+  /** Ce que l'apprentissage apporte, en mots, d'après des points qui n'ont pas servi à apprendre. */
+  const gain = (l) => (l.sorts
+    ? `Il écarte les passages qui ressemblent à ceux que tu supprimes. Sur ce que tu as déjà vérifié, il aurait retiré ${l.sorts.removed} des ${l.sorts.extra} passages en trop, ${l.sorts.lost ? `et ${l.sorts.lost} vrai${l.sorts.lost > 1 ? 's' : ''} point${l.sorts.lost > 1 ? 's' : ''} sur ${l.points}` : 'sans perdre un seul vrai point'}.`
+    : `Il découpe d’après tes corrections. Sur tes ${l.points} points validés, il t’en aurait laissé ${number(l.after)} à faire au lieu de ${number(l.before)}.`);
   function drawLearning() {
     const l = learning;
     if (!l) return;
@@ -61,13 +61,9 @@ export function pointsView(root, video, { refresh, go }) {
       ] : l.busy ? say(`Il apprend de tes ${l.checked} points validés…`)
         : !l.points ? say('Il apprendra de tes corrections au prochain point validé.')
         : l.before === null ? say(`Seulement ${l.points} de tes ${l.checked} points validés peuvent servir : il en faut ${l.minimum}, dans des matchs analysés.`)
-        : !l.ready ? [
-          h('p', { class: 'small' }, 'Pas encore utilisé : il ne fait pas nettement mieux que la découpe normale.'),
-          compared(l),
-          say(`Rien ne change pour toi. Continue à valider : il réessaiera dans ${l.next} point${l.next > 1 ? 's' : ''}.`),
-        ] : [
-          compared(l),
-          say('Chaque point est jugé sans avoir servi à apprendre.'),
+        : !l.ready ? say('Il n’aide pas encore sur tes matchs, donc la découpe normale reste. Rien à faire de ton côté : il réessaie tout seul pendant que tu valides.')
+        : [
+          say(gain(l)),
           h('label', { class: 'check small' }, h('input', { type: 'checkbox', checked: l.on, onchange: (e) => cut({ learned: e.target.checked }) }), 'L’utiliser pour ce match'),
           l.on && l.used !== l.points && todo && h('button', { class: l.used ? '' : 'main', onclick: () => cut({}) }, 'Refaire la suite du match'),
           l.on && l.used > 0 && l.used !== l.points && say(`Découpe actuelle : apprise de ${l.used} points.`),

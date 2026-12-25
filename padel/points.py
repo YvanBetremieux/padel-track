@@ -9,7 +9,7 @@ import numpy as np
 from padel import learn
 from padel.store import db, folder, get_video
 from padel.tracks import (
-    Activity, Tracks, activity, another, compare, identify, margins, movement, split_rallies, widen,
+    Activity, Tracks, activity, another, compare, identify, margins, movement, rallies, widen,
 )  # fmt: skip
 
 OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": "Faute provoquée"}
@@ -89,16 +89,21 @@ def around(video: dict, sound: bool) -> tuple[float, float]:
 
 def propose(c: sqlite3.Connection, video: dict, a: Activity, sensitivity: float) -> tuple[list[tuple[float, float]], int]:
     """Découpe automatique, et le nombre de points dont elle a appris (0 : découpe d'office)."""
-    known = learned(c, a.sound)
+    known, used = learned(c, a.sound), 0
     if video["learned"] and known["model"]:
-        found = learn.Model.from_dict(known["model"]).rallies(a, sensitivity)
-        return widen(found, around(video, a.sound)), known["points"]
-    return split_rallies(a, sensitivity, around(video, a.sound)), 0
+        spans, used = learn.Model.from_dict(known["model"]).rallies(a, sensitivity), known["points"]
+    else:
+        spans = rallies(a, sensitivity)
+        if video["learned"] and known["sieve"]:
+            spans, used = learn.Sieve.from_dict(known["sieve"]).keep(a, spans), known["points"]
+    return widen(spans, around(video, a.sound)), used
 
 
 def learned(c: sqlite3.Connection, sound: bool) -> dict:
     row = c.execute("SELECT report FROM learned WHERE sound = ?", [int(sound)]).fetchone()
-    return json.loads(row["report"]) if row else {"points": 0, "seen": 0, "before": None, "after": None, "model": None}
+    # Un rapport d'avant le tri est complété, et compte comme jamais vu : il faut réapprendre.
+    known = json.loads(row["report"]) if row else {}
+    return {**learn.nothing(), "seen": 0, **known} if "sieve" in known else {**learn.nothing(), **known, "seen": 0}
 
 
 def checked(c: sqlite3.Connection) -> int:
@@ -126,7 +131,7 @@ def teach(sound: bool) -> None:
             points = played(c, video["id"])
             if a.sound == sound and (found := learn.lesson(a, around(video, sound), video["sensitivity"], points)):
                 lessons.append(found)
-    report = learn.learn(lessons) if lessons else {"points": 0, "before": None, "after": None, "model": None}
+    report = learn.learn(lessons) if lessons else learn.nothing()
     with db() as c:
         c.execute("INSERT OR REPLACE INTO learned VALUES (?, ?)", [int(sound), json.dumps({**report, "seen": seen})])
 

@@ -553,6 +553,41 @@ def test_corrections_of_a_match_serve_the_next_one(client, clip, tmp_path):
     assert [(p["start"], p["end"]) for p in back["points"]] == spans[0]
 
 
+def test_deleting_what_is_not_play_cleans_the_rest_of_the_match(client, clip):
+    """L'ancien rapport ne connaît pas le tri : il est refait tout seul, et la suite du match en profite."""
+    match = Realistic(seed=82, duration=1500, lively=0.9)
+    video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
+    wait(client, video_id)
+    follow(detections(match, 82)).save(store.folder(video_id) / "tracks.npz")
+    url = f"/api/videos/{video_id}"
+
+    def is_play(p):
+        return any(min(p["end"], y) - max(p["start"], x) > 0.3 for x, y in match.rallies)
+
+    with store.db() as c:
+        c.execute("UPDATE videos SET info = json_set(info, '$.duration', 1500.0) WHERE id = ?", [video_id])
+        c.execute("DELETE FROM points")
+        pts.segment(c, video_id, 0)
+        for p in [p for p in pts.load(c, video_id) if p["end"] < 900]:
+            pts._save(c, video_id, {**p, "status": "valide" if is_play(p) else "supprime"})
+        seen = pts.checked(c)
+        old = {"points": seen, "before": 38, "after": 59, "model": None, "seen": seen}
+        c.execute("INSERT INTO learned VALUES (0, ?)", [json.dumps(old)])
+    for _ in range(300):
+        data = client.get(f"{url}/points").json()
+        if data["learning"]["ready"]:
+            break
+        time.sleep(0.1)
+    sorts = data["learning"]["sorts"]
+    assert sorts["removed"] > 0.6 * sorts["extra"] > 5 and sorts["lost"] <= 1
+    after = client.post(f"{url}/decoupe", json={"sensitivity": 0}).json()
+    left = [[p for p in x["points"] if p["status"] == "propose"] for x in (data, after)]
+    extra = [sum(not is_play(p) for p in x) for x in left]
+    assert extra[1] < 0.5 * extra[0] and len(left[1]) - extra[1] >= len(left[0]) - extra[0] - 1
+    back = client.post(f"{url}/decoupe", json={"sensitivity": 0, "learned": False}).json()
+    assert len(back["points"]) == len(data["points"])
+
+
 def test_a_new_match_keeps_the_margins_of_the_last_one(client, clip, tmp_path):
     first = analysed(client, clip)
     client.post(f"/api/videos/{first}/decoupe", json={"sensitivity": 0, "after": 5})

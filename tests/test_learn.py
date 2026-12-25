@@ -3,7 +3,7 @@
 import numpy as np
 
 from padel import learn
-from padel.tracks import activity, follow, margins, split_rallies, widen
+from padel.tracks import activity, follow, margins, rallies, split_rallies, widen
 from simulate import Realistic
 from test_tracks import detections, whole
 
@@ -33,6 +33,40 @@ def test_corrections_on_one_match_help_the_next():
         assert whole(learned, match.rallies) > whole(usual, match.rallies) + 0.15
         kept = [sum(e - s for s, e in model.rallies(a, x)) for x in (-1, 0, 1)]
         assert kept[0] < kept[1] < kept[2]  # le curseur garde son sens
+
+
+def test_it_learns_to_set_aside_what_the_user_deletes():
+    """Pauses animées : on court après une balle, on la renvoie. L'utilisateur garde les bornes et supprime le reste."""
+    match = Realistic(seed=82, duration=1000, lively=0.9)
+    a, points = activity(follow(detections(match, 82)), None), []
+    for start, end in split_rallies(a):
+        real = any(min(end, y) - max(start, x) > 0.3 for x, y in match.rallies)
+        points.append({"start": start, "end": end, "status": "valide" if real else "supprime"})
+    report = learn.learn([learn.lesson(a, margins(False), 0, points)])
+    assert report["sieve"] and report["model"] is None and report["after"] < 0.6 * report["before"]
+    assert report["extra"] >= 10 and report["removed"] > 0.6 * report["extra"] and report["lost"] <= 1
+
+    match = Realistic(seed=83, duration=700, lively=0.9)
+    a = activity(follow(detections(match, 83)), None)
+    usual = rallies(a)
+    kept = learn.Sieve.from_dict(report["sieve"]).keep(a, usual)
+
+    def count(spans):  # passages en trop, points trouvés
+        real = [any(min(e, y) - max(s, x) > 0.3 for x, y in match.rallies) for s, e in spans]
+        return real.count(False), sum(any(min(e, y) - max(s, x) > 0.3 for s, e in spans) for x, y in match.rallies)
+
+    assert count(kept)[0] < 0.5 * count(usual)[0] and count(kept)[1] >= count(usual)[1] - 1
+
+
+def test_the_sieve_copes_with_unknown_players():
+    match = Realistic(seed=84, duration=120)
+    a = activity(follow(detections(match, 84)), match.hits)
+    spans = rallies(a)
+    a.pos[:, 2:] = np.nan
+    x = learn.traits(a, spans)
+    sieve = learn.Sieve.fit(x, np.arange(len(x)) % 2 == 0)
+    assert len(spans) > 2 and sieve.keep(a, []) == [] and np.isfinite(sieve.weights).all()
+    assert set(sieve.keep(a, spans)) <= set(spans)
 
 
 def test_nothing_is_learned_from_too_little_or_from_a_perfect_cut():

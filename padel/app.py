@@ -551,7 +551,8 @@ def review(c, video_id: int) -> dict:
             "next": max(1, known["seen"] + RETRY - pts.checked(c)),  # points à valider avant le prochain essai
             "before": known["before"],
             "after": known["after"],
-            "ready": known["model"] is not None,
+            "ready": bool(known["model"] or known["sieve"]),
+            "sorts": known["sieve"] and {k: known[k] for k in ("extra", "removed", "lost")},
             "on": bool(video["learned"]),
             "used": video["cut_from"],
         },

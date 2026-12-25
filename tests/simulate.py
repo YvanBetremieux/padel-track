@@ -99,7 +99,7 @@ class Realistic(Match):
     pendant que les joueurs regardent. `rallies` va de l'engagement à la balle morte.
     """
 
-    def __init__(self, duration: float = 600, seed: int = 1, neighbours: float = 0):
+    def __init__(self, duration: float = 600, seed: int = 1, neighbours: float = 0, lively: float = 0):
         self.duration, self.seed, self.fps, self.side_change = duration, seed, 25, np.inf
         rng = np.random.default_rng(seed)
         self.t = np.arange(0, duration, 1 / self.fps)
@@ -148,6 +148,8 @@ class Realistic(Match):
                 break
             self.rallies.append((serve - 0.4, dead))
             t = dead + rng.uniform(0.5, 2)
+            if lively and rng.random() < lively:
+                t = self._fetch(rng, goals, hits, t)
         hits = [h for h in hits if h < (self.rallies[-1][1] if self.rallies else 0)]
         others = rng.uniform(0, duration, rng.poisson(neighbours * duration))  # frappes des terrains voisins
         self.hits = np.sort(np.r_[hits, others])
@@ -162,6 +164,21 @@ class Realistic(Match):
                 p = p + gap * min(1, speed / self.fps / max(np.hypot(*gap), 1e-9))
                 path.append(p + 0.05 * np.sin([now * 1.7 + n, now * 1.3 + 2 * n]))
             self.pos[n] = np.array(path)
+
+
+    def _fetch(self, rng, goals, hits, t: float) -> float:
+        """Pause animée : on court chercher une balle, on la renvoie, les autres bougent. Rend la fin de l'agitation."""
+        t += rng.uniform(1, 5)
+        runners = rng.permutation([1, 2, 3, 4])[: rng.integers(1, 4)]
+        for step in range(rng.integers(2, 5)):
+            for n in goals:
+                near = goals[n][-1][1][1] < 10
+                spot = np.array([rng.uniform(0.7, 9.3), rng.uniform(0.8, 9.2) if near else rng.uniform(10.8, 19.2)])
+                goals[n].append((t, spot, rng.uniform(1.8, 3.2) if n in runners else rng.uniform(0.6, 1.4)))
+            if rng.random() < 0.6:  # la balle est renvoyée, ou rebondit
+                hits.append(t + rng.uniform(0.3, 2))
+            t += rng.uniform(1.2, 3)
+        return t + rng.uniform(3, 7)
 
 
 def _person(draw, cam, x, y, shirt, phase, moving):

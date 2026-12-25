@@ -1,8 +1,10 @@
 """Apprend la découpe à partir des points vérifiés par l'utilisateur, tous matchs confondus.
 
-Un petit modèle (régression logistique) estime à chaque instant si l'on joue, d'après le placement des joueurs, leur
-vitesse et les frappes, quelques secondes avant et après. Il n'est utilisé que s'il épargne des corrections par rapport
-à la découpe d'office, sur des points mis de côté pendant l'apprentissage.
+Deux petits modèles (régressions logistiques) :
+- le tri regarde chaque passage proposé en entier, et écarte ceux qui ressemblent à ce que l'utilisateur supprime ;
+- l'autre refait la découpe : il estime à chaque instant si l'on joue, d'après le placement des joueurs, leur vitesse
+  et les frappes, quelques secondes avant et après.
+Aucun n'est utilisé s'il n'épargne pas nettement des corrections, sur des points mis de côté pendant l'apprentissage.
 """
 
 from dataclasses import dataclass, field
@@ -124,6 +126,92 @@ def decode(odds: np.ndarray, grid: np.ndarray, cost: float, bias: float) -> Span
     return [s for s in reversed(spans) if s[1] - s[0] >= 0.6]
 
 
+# --- Trier les passages proposés --------------------------------------------------------------------
+
+LOST = 3  # perdre un vrai point coûte autant que supprimer 3 passages en trop
+HOLD = 3.0  # retient le tri quand il y a peu d'exemples
+
+
+def _over(x: np.ndarray, low: int, high: int, measure=np.mean) -> float:
+    """Mesure de x[low:high], sans les instants où l'on ne sait pas."""
+    x = x[max(low, 0) : max(high, low + 1, 1)]
+    x = x[np.isfinite(x)]
+    return float(measure(x)) if len(x) else np.nan
+
+
+def traits(a: Activity, spans: Spans) -> np.ndarray:
+    """Une ligne par passage : ce qui distingue un point d'une balle qu'on va chercher ou d'un changement de côté."""
+    v = np.minimum(speeds(a.pos), 5)
+    known = np.isfinite(v)
+    seen = np.maximum(known.sum(1), 1)
+    v0 = np.where(known, v, 0)
+    mean = v0.sum(1) / seen
+    jolts = np.abs(np.diff(v0, axis=0, prepend=v0[:1])).sum(1) * RATE / seen
+    depth = np.abs(a.pos[:, :, 1] - 10)
+    apart = [np.abs(a.pos[:, k, 0] - a.pos[:, k + 1, 0]) for k in (0, 2)]  # entre partenaires
+    rows = []
+    for start, end in spans:
+        i, j = np.searchsorted(a.grid, [start, end])
+        j = max(j, i + 2)
+        each = np.sort([_over(v[:, slot], i, j) for slot in range(4)])  # du plus calme au plus actif
+        row = [np.log1p(end - start), _over(mean, i, j), _over(mean, i, j, np.max), _over(jolts, i, j)]
+        row += [each[0], np.nanmax(each) - each[0] if np.isfinite(each[0]) else np.nan]
+        # Avant de servir on attend, et chacun est à sa place ; après le point on relâche.
+        row += [_over(mean, i - 4 * RATE, i - 1), _over(mean, i - 2 * RATE, i + 1, np.min), _over(mean, j, j + 4 * RATE)]
+        row += sorted(_over(depth[:, slot], i - RATE, i + RATE, np.median) for slot in range(4))
+        row += [_over(x, i, j) for x in apart] + [_over(depth.ravel(), 4 * i, 4 * j, np.std)]
+        row += [_over(a.score, i, j), _over(a.score, i, j, np.max)]
+        if a.sound:
+            hits = a.hits[(a.hits >= start - 0.1) & (a.hits <= end + 0.1)]
+            waits = np.diff(np.r_[start, hits, end])
+            row += [np.log1p(len(hits)), len(hits) / (end - start + 1), waits.max(), np.median(waits)]
+        rows.append(row)
+    return np.array(rows, float).reshape(len(spans), -1)
+
+
+@dataclass
+class Sieve:
+    """Reconnaît les passages qui ne sont pas du jeu."""
+
+    weights: np.ndarray
+    mean: np.ndarray
+    spread: np.ndarray
+
+    @classmethod
+    def fit(cls, x: np.ndarray, real: np.ndarray) -> "Sieve":
+        known = np.isfinite(x)
+        count = np.maximum(known.sum(0), 1)
+        mean = np.where(known, x, 0).sum(0) / count
+        spread = np.sqrt((np.where(known, x - mean, 0) ** 2).sum(0) / count) + 1e-3
+        sieve = cls(np.zeros(x.shape[1] + 1), mean, spread)
+        z, sign = sieve._scale(x), np.where(real, 1, -1)
+
+        def loss(w: np.ndarray) -> tuple[float, np.ndarray]:
+            margin, pull = np.clip(sign * (z @ w), -30, 30), np.r_[HOLD * w[:-1], 0]
+            return np.logaddexp(0, -margin).sum() + 0.5 * w @ pull, pull - z.T @ (sign / (1 + np.exp(margin)))
+
+        sieve.weights = minimize(loss, sieve.weights, jac=True, method="L-BFGS-B").x
+        return sieve
+
+    def _scale(self, x: np.ndarray) -> np.ndarray:
+        z = np.clip((x - self.mean) / self.spread, -4, 4)
+        return np.c_[np.where(np.isfinite(z), z, 0), np.ones(len(x))]  # une mesure inconnue ne penche d'aucun côté
+
+    def real(self, x: np.ndarray) -> np.ndarray:
+        """Ce passage est-il du jeu ? Dans le doute, oui : le supprimer coûte moins que d'avoir perdu un point."""
+        return self._scale(x) @ self.weights > -np.log(LOST)
+
+    def keep(self, a: Activity, spans: Spans) -> Spans:
+        return [s for s, real in zip(spans, self.real(traits(a, spans))) if real] if spans else []
+
+    def to_dict(self) -> dict:
+        return {k: np.round(getattr(self, k), 6).tolist() for k in ("weights", "mean", "spread")}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Sieve":
+        return cls(*(np.array(d[k]) for k in ("weights", "mean", "spread")))
+
+
 # --- Ce que l'utilisateur lui apprend ---------------------------------------------------------------
 
 
@@ -204,13 +292,52 @@ def corrections(spans: Spans, known: Lesson) -> np.ndarray:
     return cost
 
 
+def judged(spans: Spans, known: Lesson) -> np.ndarray:
+    """Pour chaque passage : 1 si c'est du jeu, 0 si l'utilisateur n'en a pas voulu, -1 si on ne sait pas."""
+    out = np.full(len(spans), -1)
+    for i, (a, b) in enumerate(spans):
+        common, point = max(((min(b, d) - max(a, c), d - c) for c, d in known.truth), default=(0, 1))
+        if common > 0.3:
+            # Ne toucher que la marge d'un point ne suffit pas à être du jeu.
+            out[i] = 1 if common > 0.5 * (b - a) or common > 0.3 * point else -1
+        elif any(a >= low - 1 and b <= high + 1 for low, high in known.regions):
+            out[i] = 0
+    return out
+
+
+def _sort(lessons: list[Lesson], found: list[Spans], report: dict) -> list[Spans]:
+    """Apprend à écarter les passages qui ne sont pas du jeu. Rend ce qu'il en resterait, chacun jugé sans avoir servi."""
+    x = np.concatenate([traits(k.activity, spans) for k, spans in zip(lessons, found) if spans] or [np.zeros((0, 1))])
+    label = np.concatenate([judged(spans, k) for k, spans in zip(lessons, found)])
+    fold, stays = np.arange(len(x)) * FOLDS // max(len(x), 1), np.ones(len(x), bool)
+    for f in range(FOLDS):
+        used = (fold != f) & (label >= 0)
+        if min((label[used] == 0).sum(), (label[used] == 1).sum()) >= 4:
+            stays[fold == f] = Sieve.fit(x[used], label[used] == 1).real(x[fold == f])
+    extra, removed, lost = (int(n) for n in ((label == 0).sum(), (~stays & (label == 0)).sum(), (~stays & (label == 1)).sum()))
+    report |= {"extra": extra, "removed": removed, "lost": lost}
+    if removed - LOST * lost < max(3, 0.25 * extra):
+        return found
+    report["sieve"] = Sieve.fit(x[label >= 0], label[label >= 0] == 1).to_dict()
+    ends = np.cumsum([0, *(len(spans) for spans in found)])
+    return [[s for s, ok in zip(spans, stays[a:b]) if ok] for spans, a, b in zip(found, ends, ends[1:])]
+
+
+def nothing(count: int = 0) -> dict:
+    return {"points": count, "before": None, "after": None, "model": None, "sieve": None, "extra": 0, "removed": 0, "lost": 0}
+
+
 def learn(lessons: list[Lesson]) -> dict:
-    """Apprend de ces matchs (tous avec le son, ou tous sans). `model` reste vide s'il ne fait pas mieux."""
+    """Apprend de ces matchs (tous avec le son, ou tous sans). `sieve` et `model` restent vides s'ils n'aident pas."""
     count = sum(len(x.truth) for x in lessons)
-    report = {"points": count, "before": None, "after": None, "model": None}
+    report = nothing(count)
     if count < MINIMUM:
         return report
-    usual = np.concatenate([corrections(widen(rallies(x.activity, x.sensitivity), x.around), x) for x in lessons])
+    found = [rallies(x.activity, x.sensitivity) for x in lessons]
+    usual, sorted_ = (
+        np.concatenate([corrections(widen(spans, x.around), x) for spans, x in zip(way, lessons)])
+        for way in (found, _sort(lessons, found, report))
+    )
     # Chaque cinquième des points est jugé par un modèle qui a appris sur les quatre autres.
     fold = np.arange(count) * FOLDS // count
     frames, owner, k = [x.frames() for x in lessons], [], 0
@@ -229,10 +356,12 @@ def learn(lessons: list[Lesson]) -> dict:
         costs[choice] = np.concatenate(found)
     aside = sum(min(costs.values(), key=lambda c: c[fold != f].sum())[fold == f].sum() for f in range(FOLDS))
     report |= {"before": round(float(usual.sum()), 1), "after": round(float(aside), 1)}
-    if aside < 0.85 * usual.sum() - 1:
+    if aside < 0.85 * min(usual.sum(), sorted_.sum()) - 1:
         model = _fit(lessons, frames, [np.ones(len(x.x), bool) for x in lessons])
         model.cost, model.bias = min(CHOICES, key=lambda c: costs[c].sum())
-        report["model"] = model.to_dict()
+        report |= {"model": model.to_dict(), "sieve": None}
+    elif report["sieve"]:
+        report["after"] = round(float(sorted_.sum()), 1)
     return report
 
 
