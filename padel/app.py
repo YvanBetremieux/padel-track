@@ -133,9 +133,9 @@ runner, teacher = Runner(), Teacher()
 async def lifespan(_: FastAPI):
     if setup():  # nouvelle méthode de découpe : les points non vérifiés en profitent tout de suite
         with db() as c:
-            for row in c.execute("SELECT id, sensitivity FROM videos").fetchall():
+            for row in c.execute("SELECT id FROM videos").fetchall():
                 if pts.get_tracks(row["id"]) is not None:
-                    pts.segment(c, row["id"], row["sensitivity"])
+                    pts.segment(c, row["id"], 0)  # le curseur compensait les défauts de l'ancienne : au milieu
     runner.start()
     yield
     runner.stop()

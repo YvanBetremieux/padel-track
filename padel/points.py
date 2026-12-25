@@ -7,7 +7,7 @@ from functools import lru_cache
 import numpy as np
 
 from padel import learn
-from padel.store import db, folder, get_video
+from padel.store import CUT, db, folder, get_video
 from padel.tracks import (
     Activity, Tracks, activity, another, compare, identify, margins, movement, rallies, widen,
 )  # fmt: skip
@@ -101,9 +101,9 @@ def propose(c: sqlite3.Connection, video: dict, a: Activity, sensitivity: float)
 
 def learned(c: sqlite3.Connection, sound: bool) -> dict:
     row = c.execute("SELECT report FROM learned WHERE sound = ?", [int(sound)]).fetchone()
-    # Un rapport d'avant le tri est complété, et compte comme jamais vu : il faut réapprendre.
     known = json.loads(row["report"]) if row else {}
-    return {**learn.nothing(), "seen": 0, **known} if "sieve" in known else {**learn.nothing(), **known, "seen": 0}
+    # Ce qui a été appris d'une autre découpe ne vaut plus : comme si rien n'avait été vu, il faut réapprendre.
+    return known if known.get("cut") == CUT else {**learn.nothing(), "seen": 0}
 
 
 def checked(c: sqlite3.Connection) -> int:
@@ -133,7 +133,7 @@ def teach(sound: bool) -> None:
                 lessons.append(found)
     report = learn.learn(lessons) if lessons else learn.nothing()
     with db() as c:
-        c.execute("INSERT OR REPLACE INTO learned VALUES (?, ?)", [int(sound), json.dumps({**report, "seen": seen})])
+        c.execute("INSERT OR REPLACE INTO learned VALUES (?, ?)", [int(sound), json.dumps({**report, "seen": seen, "cut": CUT})])
 
 
 def segment(c: sqlite3.Connection, video_id: int, sensitivity: float) -> None:

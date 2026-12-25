@@ -279,7 +279,15 @@ def split_rallies(
 
 
 def rallies(a: Activity, sensitivity: float = 0) -> list[tuple[float, float]]:
-    """Échanges sans marge, de l'engagement à la dernière balle."""
+    """Échanges sans marge, de l'engagement à la dernière balle : d'après les services, s'ils se lisent bien."""
+    from padel import serves  # ici : il se sert de ce module
+
+    points = serves.read(a, sensitivity)
+    return serves.spans(points) if serves.legible(points) else exchanges(a, sensitivity)
+
+
+def exchanges(a: Activity, sensitivity: float = 0) -> list[tuple[float, float]]:
+    """Échanges d'après la seule agitation des joueurs, et les frappes s'il y a du son."""
     spans = []
     for start, end in cores(a, sensitivity):
         # Avant de servir, tout le monde attend presque immobile : le point part de la fin de cette attente.

@@ -97,9 +97,13 @@ class Realistic(Match):
     Entre deux points on marche, puis tout le monde attend presque immobile. Le serveur sert du fond et monte
     souvent au filet. Les lobs ralentissent le jeu au milieu d'un échange. À la fin, la balle sort ou meurt
     pendant que les joueurs regardent. `rallies` va de l'engagement à la balle morte.
+
+    `rules` : le même joueur sert tout un jeu, en changeant de côté à chaque point, et rate des premières balles.
     """
 
-    def __init__(self, duration: float = 600, seed: int = 1, neighbours: float = 0, lively: float = 0):
+    def __init__(
+        self, duration: float = 600, seed: int = 1, neighbours: float = 0, lively: float = 0, rules: bool = False
+    ):
         self.duration, self.seed, self.fps, self.side_change = duration, seed, 25, np.inf
         rng = np.random.default_rng(seed)
         self.t = np.arange(0, duration, 1 / self.fps)
@@ -107,19 +111,33 @@ class Realistic(Match):
         home = {1: (2.6, 3.0), 2: (7.4, 3.0), 3: (7.4, 17.0), 4: (2.6, 17.0)}
         depth = {1: 1, 2: 1, 3: -1, 4: -1}
         self.rallies, hits, t = [], [], 3.0
+        self.faults, game, left, right = [], -1, 0, True
         while True:
             # Marche, ramassage de balle, retour en place.
             walk = rng.uniform(4, 12)
             for n in goals:
                 for at in np.arange(t, t + walk * 0.7, 2.5):
                     goals[n].append((at, np.array(home[n]) + rng.uniform(-2.2, 2.2, 2), rng.uniform(0.6, 1.4)))
-            server = int(rng.integers(1, 5))
+            if rules and not left:
+                game, left, right = game + 1, int(rng.integers(4, 9)), True
+            server = (1, 3, 2, 4)[game % 4] if rules else int(rng.integers(1, 5))
             mate = {1: 2, 2: 1, 3: 4, 4: 3}[server]
             for n in goals:
                 y = 2.6 if n == server or n not in (server, mate) else 7.2
                 spot = np.array([home[n][0] + rng.uniform(-0.6, 0.6), y if depth[n] > 0 else 20 - y])
+                if rules and n == server:
+                    spot[0] = 5 + (1.4 if right else -1.4) * depth[n] + rng.uniform(-0.2, 0.2)
+                    ready = spot
                 goals[n].append((t + walk * 0.7, spot, rng.uniform(1.0, 1.6)))
-            serve = t + walk + rng.choice([0.6, 2, 4])
+            serve = t + walk + rng.choice([2, 3, 5] if rules else [0.6, 2, 4])
+            if rules:
+                left, right = left - 1, not right
+                if rng.random() < 0.25:  # première balle ratée : il monte, revient, et ressert du même endroit
+                    hits.append(serve)
+                    self.faults.append(serve)
+                    goals[server].append((serve + 0.3, np.array([home[server][0], 10 - depth[server] * 4.0]), 2.5))
+                    goals[server].append((serve + 1.5, ready, 1.8))
+                    serve += rng.uniform(8, 12)
             # Échange.
             count = int(rng.choice([1, 2, 4, 7, 11, 16], p=[0.08, 0.12, 0.2, 0.25, 0.2, 0.15]))
             hit, last = serve, serve

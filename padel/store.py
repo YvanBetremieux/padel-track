@@ -100,7 +100,7 @@ def adopt(old: Path) -> None:
             partial.rename(DATA / item.name)
 
 
-CUT = 2  # version de la découpe automatique, à augmenter quand elle change
+CUT = 3  # version de la découpe automatique, à augmenter quand elle change
 
 
 def setup() -> bool:

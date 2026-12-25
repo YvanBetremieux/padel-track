@@ -51,7 +51,8 @@ Tes matchs et tout ce que le logiciel produit sont dans `~/Library/Application S
 - `video.py` : lecture par timestamps réels, bandes noires, encodage avec ffmpeg (VideoToolbox sur Mac)
 - `court.py` : homographie et distorsion à partir des repères
 - `detect.py` : RF-DETR (Apache 2.0), 6 images par seconde, en deux vues : tout le terrain, et un zoom sur le fond
-- `tracks.py` : suivi des 4 joueurs, découpe en points (courses des joueurs et frappes), identité et changements de côté
+- `tracks.py` : suivi des 4 joueurs, agitation et frappes, identité et changements de côté
+- `serves.py` : découpe en points d'après les services (placement, montée au filet, changement de côté à chaque point, rotation des serveurs) ; si on ne les lit pas bien, la découpe se contente des courses et des frappes. Règles vérifiées sur les deux finales annotées de [PadelTracker100](https://doi.org/10.5281/zenodo.17020011) (CC BY 4.0)
 - `learn.py` : tri des passages en trop et découpe appris des corrections (régressions logistiques), avec contrôle sur des points mis de côté
 - `measures.py` : positions, frappes et corrections des matchs analysés, dans un petit fichier à donner si on le souhaite
 - `audio.py` : frappes dans le son, s'il y en a
