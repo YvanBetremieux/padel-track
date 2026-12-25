@@ -1,0 +1,99 @@
+// Score : tableau d'affichage, serveur, corrections, et endroits où le compte ne tombe pas juste.
+import { attempt, clock, COLORS, h } from './base.js';
+
+export const teams = (names) => [`${names[0]} et ${names[1]}`, `${names[2]} et ${names[3]}`];
+const s = (n) => (n > 1 ? 's' : '');
+
+/** Le tableau : une ligne par équipe, avec les sets, les jeux et les points. « ? » quand on n'en est pas sûr. */
+export function board(now, names) {
+  if (!now?.call) return null;
+  const side = now.server ? Math.floor((now.server - 1) / 2) : -1, games = now.sure_games ?? now.sure;
+  return h('div', { class: 'board', role: 'group', 'aria-label': 'Score' }, [0, 1].map((i) => h('div', {},
+    h('span', { class: 'team' }, [2 * i, 2 * i + 1].map((n) => h('span', { class: n + 1 === now.server ? 'serves' : '', style: { '--c': COLORS[n + 1] } }, names[n]))),
+    now.sets.map((set) => h('span', { class: 'muted' }, set[i])),
+    h('b', {}, games ? now.games[i] : '?'),
+    h('b', { class: side === i ? 'call on' : 'call' }, now.sure ? now.call[i] : '?'))));
+}
+
+/** Dans la liste : le score avant ce point. */
+export function called(score, p) {
+  const now = score?.points[p.id];
+  return h('span', { class: 'muted small' }, now?.call && now.sure ? now.call.join('-') : '');
+}
+
+/** Dans la liste : un titre au début de chaque jeu. */
+export function gameTitle(score, points, i, names) {
+  const now = score?.points[points[i].id], before = score?.points[points[i - 1]?.id];
+  if (!now?.call || (before?.call && before.game === now.game)) return null;
+  return h('div', { class: 'game small' }, h('span', { class: 'grow' }, `Jeu ${now.game + 1}`, now.server && [', sert ', h('span', { style: { color: COLORS[now.server] } }, names[now.server - 1])]),
+    (now.sure_games ?? now.sure) ? now.games.join('-') : '?');
+}
+
+/** Le même, avec de quoi corriger. `set` reçoit { server } ou { score }. */
+export function scoring(point, score, names, set) {
+  const now = point ? score.points[point.id] : score.now;
+  if (!now || (!now.call && !now.server)) return null;
+  const parts = [board(now, names)];
+  if (point) {
+    const seen = now.server ? `${names[now.server - 1]}${point.server ? '' : score.legible ? ', lu dans la vidéo' : ''}` : 'on ne sait pas';
+    parts.push(h('label', { class: 'row small' }, 'Au service', h('select', { onchange: (e) => set({ server: +e.target.value || null }) },
+      h('option', { value: '', selected: !point.server }, point.server ? 'Automatique' : seen),
+      names.map((name, i) => h('option', { value: i + 1, selected: point.server === i + 1 }, name)))));
+  }
+  if (point && now.call) {
+    const tie = now.games[0] === 6 && now.games[1] === 6, calls = tie ? [...Array(16).keys()] : ['0', '15', '30', '40', 'Av.'];
+    const from = (i) => (tie ? +now.call[i] : calls.indexOf(now.call[i]));
+    const pick = (label, values, value) => h('select', { 'aria-label': label }, values.map((v, i) => h('option', { value: i, selected: i === value }, v)));
+    const all = teams(names).map((team, i) => [pick(`Jeux de ${team}`, [0, 1, 2, 3, 4, 5, 6], now.games[i]), pick(`Points de ${team}`, calls, from(i))]);
+    const value = (k) => all.map((pair) => +pair[k].value);
+    parts.push(h('details', { class: 'small' }, h('summary', {}, point.score ? 'Score corrigé ici' : 'Corriger le score'),
+      h('p', { class: 'muted' }, 'Le score au début de ce point. La suite est recomptée à partir de là.'),
+      teams(names).map((team, i) => h('label', { class: 'row fix' }, h('span', { class: 'grow' }, team), all[i])),
+      h('div', { class: 'row' }, h('button', { onclick: () => set({ score: { games: value(0), points: value(1) } }) }, 'Enregistrer'),
+        point.score && h('button', { onclick: () => set({ score: null }) }, 'Enlever la correction'))));
+  }
+  return parts;
+}
+
+/** Ce qui cloche, en mots, et où. */
+export function doubts(score, names, open) {
+  const all = score.alerts;
+  if (!all.length) return null;
+  const by = (a) => (a.winner === null || a.winner === undefined ? '' : `, gagné par ${teams(names)[a.winner]}`);
+  const say = {
+    oublie: (a) => `il manque sans doute un point${by(a)}`,
+    deux: (a) => `sans doute deux points dans cet extrait${a.winner === null || a.winner === undefined ? '' : `, le premier${by(a).slice(1)}`}`,
+    double: () => 'cet extrait répète le précédent, ou n’est pas un point',
+    premiere: () => 'le même joueur ressert du même côté juste après : ce n’était peut-être que la première balle',
+    issue: () => 'le jeu ne tombe pas juste : vérifie qui gagne ce point',
+  };
+  return h('details', { class: 'small doubts' }, h('summary', {}, `${all.length} endroit${s(all.length)} à vérifier pour le score`),
+    h('p', { class: 'muted' }, 'Le score en tient déjà compte, mais rien n’est corrigé sans toi.'),
+    all.map((a) => h('button', { onclick: () => open(a) }, h('b', {}, clock(a.t)), h('span', {}, say[a.kind](a)))));
+}
+
+/** Pour l'onglet des stats : jeux, règle à égalité, et service de chacun. */
+export function games(stats, names, setGolden) {
+  const { score } = stats, team = teams(names), served = stats.players.filter((p) => p.services);
+  if (!score.games.length && !served.length) return null;
+  const percent = (part, all) => (all ? `${Math.round((100 * part) / all)} %` : '');
+  const rule = score.golden ? 'point en or' : 'avantages';
+  return [
+    h('div', { class: 'panel stack' }, h('h2', {}, 'Score'), h('div', {}, board(score.now, names)),
+      h('label', { class: 'row small' }, 'À 40 partout', h('select', { onchange: attempt((e) => setGolden({ '': null, or: true, av: false }[e.target.value])) },
+        h('option', { value: '', selected: score.auto }, `Automatique : ${rule}`),
+        h('option', { value: 'av', selected: !score.auto && !score.golden }, 'Avantages'),
+        h('option', { value: 'or', selected: !score.auto && score.golden }, 'Point en or'))),
+      h('p', { class: 'muted small' }, score.legible ? 'Compté d’après tes points validés, et contrôlé par les services : l’autre équipe sert dès qu’un jeu est fini.' : 'Compté d’après tes points validés. Sans lire les services, un point oublié ne peut pas être repéré.')),
+    score.games.length > 0 && h('div', { class: 'panel scroll' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Au service', 'Jeu gagné par', 'Points joués', 'Jeux'].map((t) => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, score.games.map((g) => h('tr', { style: { '--c': COLORS[g.server ?? 0] || 'transparent' } },
+        h('td', {}, g.server ? names[g.server - 1] : ''), h('td', {}, `${team[g.winner]}${g.server && Math.floor((g.server - 1) / 2) !== g.winner ? ' (break)' : ''}`),
+        h('td', {}, g.points), h('td', {}, g.sure ? g.games.join(' - ') : '?')))))),
+    served.length > 0 && h('div', { class: 'panel scroll' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Au service', 'Points joués', 'Points gagnés', stats.premieres_notees && 'Premières balles passées'].filter(Boolean).map((t) => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, served.map((p) => h('tr', { style: { '--c': COLORS[p.player] } }, h('td', {}, p.name), h('td', {}, p.services),
+        h('td', {}, `${p.services_gagnes}, soit ${percent(p.services_gagnes, p.services)}`),
+        stats.premieres_notees && h('td', {}, percent(p.premieres, p.services))))))),
+  ];
+}

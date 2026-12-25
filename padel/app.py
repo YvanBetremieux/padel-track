@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from padel import points as pts
 from padel.court import EXACT, LANDMARKS, MIN_POINTS, fit, suspect
@@ -263,7 +263,7 @@ def start_over(video_id: int):
         names = {r["name"] for r in c.execute("SELECT name FROM videos")}
         plain = re.sub(r" \(essai \d+\)$", "", video["name"])
         name = next(n for k in itertools.count(2) if (n := f"{plain} (essai {k})") not in names)
-        kept = "path, info, content, calibration, players, match_start, margin_before, margin_after, frames_by"
+        kept = "path, info, content, calibration, players, match_start, margin_before, margin_after, frames_by, golden"
         copy = c.execute(
             f"INSERT INTO videos (name, copy_of, {kept}) SELECT ?, coalesce(copy_of, id), {kept} FROM videos WHERE id = ?",
             [name, video_id],
@@ -571,6 +571,7 @@ def review(c, video_id: int) -> dict:
         "points": pts.played(c, video_id, "propose", "valide"),
         "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
         "quality": pts.quality(c, video_id),
+        "score": pts.scoreboard(c, video_id),
         "sensitivity": video["sensitivity"],
         "margins": {"before": before, "after": after, "sound": sound},
         "learning": {
@@ -595,6 +596,22 @@ def read_points(video_id: int):
         return review(c, video_id)
 
 
+class Score(BaseModel):
+    """Score avant un point. `points` : 0 à 3 pour 0, 15, 30, 40, et 4 pour l'avantage ; au jeu décisif, tels quels."""
+
+    games: tuple[int, int]
+    points: tuple[int, int]
+
+    @model_validator(mode="after")
+    def possible(self):
+        (x, y), (a, b) = self.games, self.points
+        tie = x == y == 6
+        ahead = max(a, b) < 4 or (max(a, b) == 4 and min(a, b) == 3)
+        if min(x, y, a, b) < 0 or max(x, y) > 6 or (6 in (x, y) and min(x, y) < 5) or not (ahead or (tie and max(a, b) < 40)):
+            raise ValueError("Ce score n'existe pas.")
+        return self
+
+
 class Edit(BaseModel):
     model_config = {"extra": "forbid"}
     id: int | None = None
@@ -605,6 +622,8 @@ class Edit(BaseModel):
     outcome: str | None = None
     forced_by: int | None = None
     first_fault: bool | None = None
+    server: int | None = None
+    score: Score | None = None
     side: str | None = Field(None, pattern="^(near|far)$")
     edge: str | None = Field(None, pattern="^(start|end)$")
     by: float | None = Field(None, ge=-30, le=30)
@@ -617,6 +636,18 @@ def edit_points(video_id: int, action: str, body: Edit):
         show = pts.edit(c, video_id, action, body.model_dump(exclude_unset=True))
         keep_ahead(c, video_id)
         return {**review(c, video_id), "show": show}
+
+
+class Golden(BaseModel):
+    on: bool | None  # None : d'après les points
+
+
+@app.post("/api/videos/{video_id}/point-en-or")
+def golden_point(video_id: int, body: Golden):
+    with db(alone=True) as c:
+        find(c, video_id)
+        c.execute("UPDATE videos SET golden = ? WHERE id = ?", [body.on, video_id])
+        return review(c, video_id)
 
 
 class Cut(BaseModel):
@@ -692,13 +723,18 @@ def points_csv(video_id: int):
     out = io.StringIO()
     # Point-virgule et BOM : s'ouvre directement dans Numbers et Excel en français.
     sheet = csv.writer(out, delimiter=";")
-    sheet.writerow(["numero", "debut_s", "fin_s", "duree_s", "joueur", "issue", "provoquee_par", "premiere_balle_ratee"])
+    sheet.writerow(["numero", "debut_s", "fin_s", "duree_s", "joueur", "issue", "provoquee_par", "premiere_balle_ratee", "serveur", "jeux_avant", "score_avant"])
     with db() as c:
-        names = find(c, video_id)["players"]
+        names, board = find(c, video_id)["players"], pts.scoreboard(c, video_id)["points"]
         for i, p in enumerate(pts.played(c, video_id, "valide"), 1):
             times = [f"{v:.2f}".replace(".", ",") for v in (p["start"], p["end"], p["end"] - p["start"])]
             name, forced_by = (names[p[key] - 1] if p[key] else "" for key in ("player", "forced_by"))
-            sheet.writerow([i, *times, name, pts.OUTCOMES.get(p["outcome"], ""), forced_by, "oui" if pts.second_ball(p) else ""])
+            now = board[p["id"]]
+            server = names[now["server"] - 1] if now["server"] and now["sure_server"] else ""
+            # Une espace : sinon un tableur prend « 3-2 » pour une date.
+            games, call = (" - ".join(map(str, x)) for x in (now["games"], now["call"]))
+            sheet.writerow([i, *times, name, pts.OUTCOMES.get(p["outcome"], ""), forced_by, "oui" if pts.second_ball(p) else "",
+                            server, games if now["sure_games"] else "", call if now["sure"] else ""])  # fmt: skip
     headers = {"Content-Disposition": f'attachment; filename="points-{video_id}.csv"'}
     return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
 

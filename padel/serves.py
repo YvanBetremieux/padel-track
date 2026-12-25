@@ -193,5 +193,27 @@ def order(points: list[Point]) -> float:
     return good / max(len(points) - 1, 1)
 
 
+def sides(points: list[Point]) -> list[int | None]:
+    """D'où part chaque service, vu du serveur : 0 à droite, 1 à gauche, None si on ne sait pas.
+
+    Chacun a ses deux endroits, plus ou moins loin du milieu : la limite passe entre les deux.
+    """
+    middle = {}
+    for s in range(SLOTS):
+        x = np.array([p.x for p in points if p.server == s and np.isfinite(p.x)])
+        middle[s] = 5.0
+        if len(x) >= 4:
+            limit = float(np.median(x))
+            for _ in range(5):
+                low, high = x[x <= limit], x[x > limit]
+                if not len(high):
+                    break
+                limit = float(np.median(low) + np.median(high)) / 2
+            if len(high) and np.median(high) - np.median(low) > 0.7:
+                middle[s] = limit
+    away = [(p.x - middle[p.server]) * (1 if p.server < 2 else -1) for p in points]  # en face, tout est retourné
+    return [None if not abs(d) > 0.3 else int(d < 0) for d in away]
+
+
 def spans(points: list[Point]) -> list[tuple[float, float]]:
     return [(p.start - RUNUP, p.end) for p in points]

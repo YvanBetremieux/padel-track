@@ -28,7 +28,9 @@ Deux façons de découper un match : laisser le logiciel proposer les points (é
    Après 20 points validés, le logiciel apprend de tes corrections, sur ta machine et tous matchs confondus : surtout à écarter les passages qui ressemblent à ceux que tu supprimes. Il se contrôle sur des points mis de côté, et ne change rien tant qu'il n'aide pas nettement ; il réessaie tous les 5 points validés. Une case permet de s'en passer pour un match.
    « Enregistrer mes mesures » crée un petit fichier (positions des joueurs, instants des frappes, points corrigés) pour régler la découpe sur de vrais matchs. Il ne contient ni image, ni son, ni nom, et n'est envoyé nulle part.
    Pour repartir de zéro sans perdre ton travail : « Tous les matchs », puis « Recommencer à part ». L'analyse déjà faite est reprise, et l'original n'est pas touché.
-4. **Stats et clips** : match sans les pauses (sans rien valider si tu veux), clips et montage par joueur, points en CSV.
+4. **Stats et clips** : match sans les pauses (sans rien valider si tu veux), clips et montage par joueur, score jeu par jeu, points gagnés au service, points en CSV.
+
+**Score** : il se compte tout seul à partir de tes points validés, et les services lus dans la vidéo le contrôlent. L'autre équipe sert dès qu'un jeu est fini, et le serveur change de côté à chaque point : si les deux ne collent pas, **Points** liste les endroits à vérifier (point oublié, deux points dans un extrait, extrait en double, issue douteuse). Rien n'est corrigé sans toi, et un score dont on n'est pas sûr s'affiche « ? ». Tu peux changer le serveur ou le score à n'importe quel point, par exemple si la vidéo commence en plein set : la suite est recomptée à partir de là. Avantages ou point en or se règle dans **Stats et clips**.
 
 | Touche | Action |
 | --- | --- |
@@ -58,6 +60,7 @@ Tes matchs et tout ce que le logiciel produit sont dans `~/Library/Application S
 - `learn.py` : tri des passages en trop et découpe appris des corrections (régressions logistiques), avec contrôle sur des points mis de côté
 - `measures.py` : positions, frappes et corrections des matchs analysés, dans un petit fichier à donner si on le souhaite
 - `audio.py` : frappes dans le son, s'il y en a
+- `score.py` : score et serveur, en cherchant la suite de points qui respecte le mieux à la fois tes notes, les services lus et les règles
 - `worker.py`, `app.py`, `points.py`, `store.py` : tâches de fond, serveur local, corrections, base SQLite
 
 ```bash

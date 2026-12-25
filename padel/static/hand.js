@@ -1,6 +1,7 @@
 // Découper soi-même, en regardant : une touche au service, une à la fin du point. Ni terrain ni analyse.
 import { api, attempt, clock, COLORS, fill, h, nameFields, number, toast } from './base.js';
 import { matchLine, Player } from './player.js';
+import { called, doubts, gameTitle, scoring } from './score.js';
 import { forcers, pressed, tag, verdict, verdictKey } from './verdict.js';
 
 const REACTION = 0.4; // secondes entre ce qu'on voit et l'appui, à compter à la vitesse de lecture
@@ -10,7 +11,7 @@ const speed = (key) => +(localStorage.getItem(`vitesse-${key}`) ?? SPEEDS[key][2
 export function handView(root, video, { refresh, go }) {
   const player = new Player(video), { media } = player;
   player.overlay = false;
-  let points = [], canUndo = false, begun = null, target = null, missed = false; // missed : première balle ratée, dans le point en cours
+  let points = [], score = null, canUndo = false, begun = null, target = null, missed = false; // missed : première balle ratée, dans le point en cours
 
   const title = h('div', { class: 'row title' }), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), list = h('div', { class: 'panel list' });
   const line = matchLine(player, (t) => { player.seek(t); });
@@ -30,7 +31,7 @@ export function handView(root, video, { refresh, go }) {
   const find = (id) => points.find((p) => p.id === id);
   const guess = (p) => p.status === 'propose' && !p.manual; // proposé par le logiciel, vérifié par personne
   const reached = () => Math.max(video.match_start, ...points.filter((p) => !guess(p)).map((p) => p.end));
-  const accept = (data) => { ({ points, can_undo: canUndo } = data); if (!find(target)) target = null; draw(); };
+  const accept = (data) => { ({ points, score, can_undo: canUndo } = data); if (!find(target)) target = null; draw(); };
 
   // Les appuis se suivent vite, et la vidéo continue : chacun attend la réponse du précédent, aucun n'est perdu.
   let turn = Promise.resolve();
@@ -132,13 +133,15 @@ export function handView(root, video, { refresh, go }) {
   function draw() {
     const hand = !!video.by_hand, live = begun !== null, point = find(target), names = video.players, todo = points.filter((p) => p.status !== 'valide').length;
     fill(summary, h('h2', {}, `${points.length} point${points.length > 1 ? 's' : ''}`),
+      hand && score && scoring(live ? null : point, score, names, (now) => push(async () => accept(await edit('set', { id: point.id, ...now })))),
+      hand && score && doubts(score, names, (a) => (find(a.id) ? open(find(a.id)) : player.seek(Math.max(0, a.t - 3)))),
       hand && points.length > 0 && [
         h('p', { class: 'muted small' }, `Découpé jusqu’à ${clock(reached())} sur ${clock(video.info.duration)}.`),
         h('div', {}, h('button', { onclick: resume }, 'Reprendre là'))],
       hand && todo > 0 && h('p', { class: 'muted small' }, `${todo} ${todo > 1 ? 'retouchés mais pas validés' : 'retouché mais pas validé'} : à vérifier dans l’onglet Points.`));
-    fill(list, points.map((p, i) => h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
-      h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)), tag(p, names),
-      h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))));
+    fill(list, points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
+      h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)), tag(p, names), called(score, p),
+      h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))]));
     list.hidden = !points.length;
     list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
     back.hidden = !(hand && video.analysed);

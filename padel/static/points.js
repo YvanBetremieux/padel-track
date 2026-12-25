@@ -1,11 +1,12 @@
 // Étape 3 : valider les points au clavier.
 import { api, attempt, clock, fill, h, nextPoints, number, toast } from './base.js';
 import { clipBar, controls, matchLine, matchStart, Player } from './player.js';
+import { called, doubts, gameTitle, scoring } from './score.js';
 import { forcers, pressed, tag, verdict, verdictKey } from './verdict.js';
 
 export function pointsView(root, video, { refresh, go }) {
   const player = new Player(video);
-  let points = [], quality = null, canUndo = false, sensitivity = 0, margins = null, learning = null, rhythm = null, current = null, busy = false;
+  let points = [], quality = null, score = null, canUndo = false, sensitivity = 0, margins = null, learning = null, rhythm = null, current = null, busy = false;
 
   const list = h('div', { class: 'panel list' });
   const panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' });
@@ -75,7 +76,7 @@ export function pointsView(root, video, { refresh, go }) {
     if (l.busy) waiting = setTimeout(attempt(async () => { const data = await api(`videos/${video.id}/points`); if (!busy) accept(data); }), 1500);
   }
   const find = (id) => points.find((p) => p.id === id);
-  const accept = (data) => { ({ points, quality, can_undo: canUndo, sensitivity, margins, learning } = data); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); draw(); };
+  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, sensitivity, margins, learning } = data); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); draw(); };
 
   function open(point, play = true) {
     current = point?.id ?? null;
@@ -124,7 +125,15 @@ export function pointsView(root, video, { refresh, go }) {
     const target = index >= 0 ? points[index + step] : step > 0 ? points.find((p) => p.start > player.time) : points.findLast((p) => p.end < player.time);
     if (target) open(target);
   };
-  const choose = (key, value) => { const p = find(current); if (p) send('set', { id: p.id, [key]: p[key] === value ? null : value }); };
+  const choose = (key, value) => {
+    const p = find(current), now = score?.points[p?.id];
+    if (!p) return;
+    const body = { id: p.id, [key]: p[key] === value ? null : value };
+    if (body.outcome === 'double_faute' && !p.player && now?.server && now.sure_server) body.player = now.server; // c'est lui qui la commet
+    send('set', body);
+  };
+  /** Va là où le score cloche : dans l'extrait, ou à l'instant où il manque un point. */
+  const visit = (a) => { if (a.id && find(a.id)) return open(find(a.id)); open(null); player.seek(Math.max(0, a.t - 3)); player.play(); };
   const validate = async () => {
     await turn;
     const index = points.findIndex((p) => p.id === current);
@@ -202,11 +211,13 @@ export function pointsView(root, video, { refresh, go }) {
     const valid = points.filter((p) => p.status === 'valide').length;
     fill(summary, 
       h('h2', {}, `${valid} validés sur ${points.length}`),
+      score && scoring(point, score, names, (change) => send('set', { id: point.id, ...change })),
+      score && doubts(score, names, visit),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
-    fill(list, ...points.map((p, i) => h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
+    fill(list, ...points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
       h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)),
-      tag(p, names),
-      h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))));
+      tag(p, names), called(score, p),
+      h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))]));
     if (!points.length) fill(list, h('p', { class: 'muted', style: { padding: '16px' } }, video.match_start ? `Aucun point trouvé après le début du match (${clock(video.match_start)}). Si l’analyse s’arrête avant, relance-la dans l’onglet Analyse.` : 'Aucun point trouvé. Pousse la découpe vers « Garder plus », ou ajoute-les avec la touche A.'));
     line.draw(points, point);
     fill(title, h('h2', {}, point ? `Point ${index + 1}` : 'Lecture libre'),

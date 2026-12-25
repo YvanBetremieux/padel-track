@@ -1,0 +1,116 @@
+"""Score : compté point par point, et contrôlé par les services."""
+
+import pytest
+
+from padel.score import Clip, Serve, read
+
+ORDER = (1, 3, 2, 4)  # qui sert, jeu après jeu
+
+
+def match(games: list[str], serves: bool = True, golden: bool = False) -> list[Clip]:
+    """Un jeu par texte, une lettre par point : l'équipe qui le gagne. Au jeu décisif, le service change tout seul."""
+    clips = []
+    for g, game in enumerate(games):
+        for k, team in enumerate(game):
+            server = ORDER[(g + (k + 1) // 2) % 4] if g == 12 else ORDER[g % 4]
+            t = 30.0 * len(clips) + 10
+            clips.append(Clip(len(clips), t, t + 12, "AB".index(team), serves=[Serve(t + 1, server, k % 2)] if serves else []))
+    return clips
+
+
+def calls(board: dict, ids) -> list[str]:
+    return ["-".join(board["points"][i]["call"]) for i in ids]
+
+
+@pytest.mark.parametrize("serves", [True, False])
+def test_points_games_and_advantages(serves):
+    board = read(match(["AABBABBAAA", "BBBB", "A"], serves))
+    assert calls(board, range(10)) == ["0-0", "15-0", "30-0", "30-15", "30-30", "40-30", "40-40", "40-Av.", "40-40", "Av.-40"]
+    assert [(g["winner"], g["points"], g["games"]) for g in board["games"]] == [(0, 10, [1, 0]), (1, 4, [1, 1])]
+    assert board["now"]["call"] == ["15", "0"] and board["now"]["games"] == [1, 1] and not board["alerts"]
+    assert all(p["sure"] for p in board["points"].values()) and not board["golden"]
+    assert [board["points"][i]["server"] for i in (0, 10, 14)] == ([1, 3, 2] if serves else [None] * 3)
+
+
+def test_golden_point_is_recognised():
+    games = ["AAABBBA", "BBBAAAB", "AAABBBB", "ABABABA", "BBBB"]
+    board = read(match(games))
+    assert board["golden"] and not board["alerts"] and [g["winner"] for g in board["games"]] == [0, 1, 1, 0, 1]
+    assert calls(board, [6]) == ["40-40"] and read(match(games), golden=False)["alerts"]
+
+
+def test_a_set_can_end_with_a_tie_break():
+    board = read(match(["AAAA", "BBBB"] * 6 + ["ABABABABABABAA", "BBBB"]))
+    tie = [i for i, p in board["points"].items() if p["games"] == [6, 6]]
+    assert len(tie) == 14 and calls(board, tie[:3]) == ["0-0", "1-0", "1-1"]
+    assert [board["points"][i]["server"] for i in tie[:6]] == [1, 3, 3, 2, 2, 4]
+    assert board["sets"] == [[7, 6]] and board["games"][12]["tie"] and board["now"]["games"] == [0, 1] and not board["alerts"]
+
+
+GAMES = ["AABABA", "BBAAAA", "BABBB", "ABAAA", "BBBB", "AAAA"]
+
+
+def test_a_forgotten_point_is_found_and_the_score_goes_on():
+    clips = match(GAMES)
+    truth = read(clips)
+    assert not truth["alerts"]
+    gone = clips.pop(8)
+    board = read(clips, gone.serves)  # son service se lit, mais l'extrait manque
+    assert [(a["kind"], a["t"]) for a in board["alerts"]] == [("oublie", gone.serves[0].t)]
+    assert [g["games"] for g in board["games"]] == [g["games"] for g in truth["games"]]
+    late = [c.id for c in clips if c.id > 12]
+    assert calls(board, late) == calls(truth, late) and all(board["points"][i]["sure"] for i in late)
+
+
+def test_two_points_in_one_extract():
+    clips = match(GAMES)
+    truth = read(clips)
+    first, second = clips[7], clips.pop(8)
+    first.end, first.winner, first.serves = second.end, second.winner, first.serves + second.serves
+    board = read(clips)
+    assert [(a["kind"], a["id"]) for a in board["alerts"]] == [("deux", 7)]
+    assert [g["games"] for g in board["games"]] == [g["games"] for g in truth["games"]]
+
+
+def test_the_same_point_twice():
+    clips = match(GAMES)
+    clips.insert(9, Clip(99, clips[8].end - 3, clips[8].end + 3, clips[8].winner))
+    board = read(clips)
+    assert [(a["kind"], a["id"]) for a in board["alerts"]] == [("double", 99)] and not board["points"][99]["counts"]
+
+
+def test_a_wrong_winner_is_doubted_never_changed():
+    clips = match(GAMES)
+    clips[-1].winner = 1  # la balle de jeu, alors qu'un autre jeu commence ensuite
+    clips += [Clip(100 + k, 900 + 30 * k, 912 + 30 * k, 1, serves=[Serve(901 + 30 * k, 2, k % 2)]) for k in range(4)]
+    board = read(clips)
+    assert "issue" in [a["kind"] for a in board["alerts"]] and clips[-5].winner == 1
+
+
+def test_a_missed_first_ball_is_not_a_double_fault():
+    clips = match(GAMES)
+    truth, at = read(clips), clips[8]
+    early = Clip(99, at.start - 14, at.start - 8, None, serves=[Serve(at.start - 13, 3, at.serves[0].side)], fault=True)
+    clips.insert(8, early)
+    board = read(clips)
+    assert [(a["kind"], a["id"]) for a in board["alerts"]] == [("premiere", 99)]
+    assert [g["games"] for g in board["games"]] == [g["games"] for g in truth["games"]]
+
+
+def test_an_unknown_winner_is_worked_out():
+    clips = match(GAMES)
+    truth = read(clips)
+    clips[5].winner = None  # la balle de jeu : l'autre équipe sert juste après
+    board = read(clips)
+    assert board["points"][5]["winner"] == 0 and board["points"][5]["sure_winner"]
+    assert [g["games"] for g in board["games"]] == [g["games"] for g in truth["games"]] and not board["alerts"]
+
+
+def test_what_was_said_by_hand_wins():
+    clips = match(["AAAA", "BB"])
+    clips[4].score = {"games": [3, 4], "points": [1, 2]}
+    clips[5].server = 4
+    board = read(clips)
+    assert calls(board, [4, 5]) == ["15-30", "15-40"] and board["points"][5]["games"] == [3, 4]
+    assert board["points"][5]["server"] == 4 and board["points"][0]["games"] == [0, 0]
+    assert read([]) == {"golden": False, "points": {}, "games": [], "sets": [], "alerts": [], "now": None}

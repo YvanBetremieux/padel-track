@@ -194,7 +194,7 @@ def test_a_forced_error_names_who_forced_it(client, clip):
     assert [p["a_provoque"] for p in stats["players"]] == [1, 0, 0, 0]
     assert [p["provoquee"] for p in stats["players"]] == [0, 0, 1, 1]
     lines = client.get(f"{url}/points.csv").text.splitlines()
-    assert lines[1].endswith("Joueur 3;Faute provoquée;Joueur 1;") and lines[2].endswith("Joueur 4;Faute provoquée;;")
+    assert ";Joueur 3;Faute provoquée;Joueur 1;;" in lines[1] and ";Joueur 4;Faute provoquée;;;" in lines[2]
 
     # Coupé en deux, le point garde son issue et son provoqueur sur la seconde partie seulement.
     first = client.get(f"{url}/points").json()["points"][0]
@@ -693,7 +693,7 @@ def test_a_double_fault_is_the_servers_and_gives_the_point_away(client, clip):
     stats = client.get(f"{url}/stats").json()
     assert stats["teams"] == [1, 0] and stats["sans_issue"] == 0
     assert [(p["double_faute"], p["directe"]) for p in stats["players"]] == [(0, 0), (0, 0), (1, 0), (0, 0)]
-    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 3;Double faute;;oui")
+    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 3;Double faute;;oui;Joueur 3;0 - 0;0 - 0")
     assert stats["premieres_ratees"] == 1  # avant une double faute, la première balle a forcément été ratée
 
     wait(client, video_id)
@@ -722,13 +722,53 @@ def test_a_missed_first_serve_stays_with_the_start_of_the_point(client, clip):
     do("validate", id=first["id"])
     stats = client.get(f"{url}/stats").json()
     assert stats["premieres_ratees"] == 1 and stats["players"][0]["gagnant"] == 1
-    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 1;Coup gagnant;;oui")
+    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 1;Coup gagnant;;oui;;0 - 0;0 - 0")
     assert do("set", id=first["id"], first_fault=False)[0] == 0
 
     client.post(f"{url}/main", json={"on": True})
     last = client.get(f"{url}/points").json()["points"][-1]["end"]
     assert do("cut", start=last + 2, end=last + 5, first_fault=True)[-1] == 1
     assert do("cut", start=last + 2.2, end=last + 5)[-1] == 1  # refait : ce qu'on en a dit reste
+
+
+def test_server_and_score_are_proposed_and_can_be_corrected(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    ids = [p["id"] for p in client.get(f"{url}/points").json()["points"]]
+
+    def do(action, status=200, **body):
+        answer = client.post(f"{url}/points/{action}", json=body)
+        assert answer.status_code == status, answer.text
+        return answer.json()
+
+    def score(board, i):
+        now = board["score"]["points"][str(ids[i])]
+        return now["call"], now.get("games"), now["server"]
+
+    for i, (player, outcome) in enumerate([(1, "gagnant"), (3, "directe"), (2, "directe")]):
+        do("set", id=ids[i], player=player, outcome=outcome)
+        board = do("validate", id=ids[i])
+    assert [score(board, i)[0] for i in range(4)] == [["0", "0"], ["15", "0"], ["30", "0"], ["30", "15"]]
+    assert score(board, 4) == (None, None, None)  # pas encore validé : rien à compter
+
+    board = do("set", id=ids[0], server=3)
+    assert score(board, 0)[2] == score(board, 2)[2] == 3  # le même tout le jeu
+    served = client.get(f"{url}/stats").json()["players"]
+    assert [(p["services"], p["services_gagnes"]) for p in served] == [(0, 0), (0, 0), (3, 1), (0, 0)]
+    do("set", status=400, id=ids[0], server=7)
+
+    board = do("set", id=ids[1], score={"games": [5, 2], "points": [2, 3]})
+    assert score(board, 1)[:2] == (["30", "40"], [5, 2]) and score(board, 2)[:2] == (["40", "40"], [5, 2])
+    lines = client.get(f"{url}/points.csv").text.splitlines()
+    assert lines[0].endswith("serveur;jeux_avant;score_avant") and lines[2].endswith("Joueur 3;5 - 2;30 - 40")
+    for games, points in (([7, 2], [0, 0]), ([6, 3], [0, 0]), ([1, 1], [4, 2]), ([0, 0], [-1, 0])):
+        assert client.post(f"{url}/points/set", json={"id": ids[1], "score": {"games": games, "points": points}}).status_code == 422
+    assert score(do("undo"), 1)[0] == ["15", "0"]
+
+    assert client.get(f"{url}/points").json()["score"]["auto"]
+    fixed = client.post(f"{url}/point-en-or", json={"on": True}).json()["score"]
+    assert fixed["golden"] and not fixed["auto"]
+    assert client.post(f"{url}/point-en-or", json={"on": None}).json()["score"]["auto"]
 
 
 def test_measures_hold_the_match_and_nothing_personal(client, clip):
@@ -784,7 +824,8 @@ def test_data_of_an_older_copy_is_found(tmp_path, monkeypatch):
 
 def test_older_database_and_calibration_still_work(tmp_path, monkeypatch, clip):
     monkeypatch.setattr(store, "DATA", tmp_path)
-    recent = ("match_start", "margin_", "learned", "cut_from", "frames_by", "forced_by", "ahead", "by_hand", "copy_of", "first_fault")
+    recent = ("match_start", "margin_", "learned", "cut_from", "frames_by", "forced_by", "ahead", "by_hand", "copy_of", "first_fault",
+              "server INTEGER", "golden")  # fmt: skip
     old = "\n".join(x for x in store.SCHEMA.splitlines() if not any(name in x for name in recent))
     points = {n: list(SMALL.project([(x, y, 0)])[0]) for n, (x, y) in EXACT.items()}
     saved = json.dumps({"points": {**points, "coin_pg": [40, 280]}})  # repère qui n'existe plus

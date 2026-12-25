@@ -41,6 +41,10 @@ def test_the_server_keeps_serving_and_changes_side(match, tracks):
     points = serves.read(activity(tracks, match.hits))
     same = [(x, y) for x, y in zip(points, points[1:]) if x.server == y.server]
     assert len(same) > 0.7 * len(points) and np.mean([abs(x.x - y.x) > 1 for x, y in same]) > 0.85
+    side = dict(zip(map(id, points), serves.sides(points)))
+    assert np.mean([{side[id(x)], side[id(y)]} == {0, 1} for x, y in same]) > 0.85
+    first = [side[id(y)] for x, y in zip(points, points[1:]) if x.server != y.server]
+    assert first.count(0) > 0.7 * len(first)  # un jeu commence toujours à droite
 
 
 @pytest.mark.parametrize("seed", [82, 84])

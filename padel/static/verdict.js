@@ -34,7 +34,7 @@ export function verdict(point, names, { off = !point, choose, fault }) {
     point?.outcome === 'provoquee' && h('span', { class: 'muted small' }, point.player ? 'Provoquée par quel adversaire ? Facultatif.' : 'Choisis d’abord qui rate la balle, puis qui a provoqué la faute.'),
     forcers(point).length > 0 && h('div', { class: 'choices two' }, forcers(point).map((n, rank) => h('button', { style: { '--c': COLORS[n] }, 'aria-pressed': String(point.forced_by === n), onclick: () => choose('forced_by', n) },
       h('span', { class: 'who' }, names[n - 1]), h('kbd', {}, rank + 5)))),
-    h('div', { class: 'choices' }, h('button', { disabled: off || point?.outcome === 'double_faute', title: 'Le point a commencé par un premier service raté. L’extrait montre la seconde balle.', 'aria-pressed': String(secondBall(point)), onclick: fault },
+    h('div', { class: 'choices ends' }, h('button', { disabled: off || point?.outcome === 'double_faute', title: 'Le point a commencé par un premier service raté. L’extrait montre la seconde balle.', 'aria-pressed': String(secondBall(point)), onclick: fault },
       h('span', {}, '1re balle ratée'), h('kbd', {}, 'B'))),
   ];
 }

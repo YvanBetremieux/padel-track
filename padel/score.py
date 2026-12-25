@@ -1,0 +1,265 @@
+"""Qui sert, et le score : les règles du padel relient les services lus et l'issue des points.
+
+Le serveur change de côté à chaque point, et l'autre équipe sert dès qu'un jeu est gagné. On cherche donc la suite de
+points qui respecte le mieux à la fois les services, les issues notées et ces règles. Quand elle doit s'en écarter, c'est
+qu'un point manque, est en double ou a été mal noté : on le signale, sans rien corriger.
+"""
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+MATE = {0: 0, 1: 2, 2: 1, 3: 4, 4: 3}
+CALLS = ("0", "15", "30", "40")
+BEAM, NEAR = 150, 9.0  # états gardés, et jusqu'à quel écart du meilleur
+SURE = 2.5  # écart à partir duquel un score est affiché comme sûr
+
+# Ce que coûte chaque entorse. Une issue notée par quelqu'un vaut plus que ce que le logiciel croit voir.
+FLIPPED, SKIPPED, TWICE = 4.0, 5.0, 1.0  # issue inversée, extrait qui n'est pas un point, ou qui répète le précédent
+HIDDEN, GLIMPSED, INSIDE = 4.0, 1.2, 0.0  # point oublié sans indice, avec un service lu, dans un extrait qui en a deux
+ORDER, UNKNOWN = 4.0, 0.7  # serveur hors de son tour ; gagnant inconnu
+FALSE = 3.0  # double faute qui n'était que la première balle
+
+
+@dataclass
+class Serve:
+    """Un service lu dans les déplacements : qui, de quel côté (0 : droite, 1 : gauche, None : on ne sait pas)."""
+
+    t: float
+    player: int
+    side: int | None = None
+    trust: float = 1.0  # de 0 à 1
+
+
+@dataclass
+class Clip:
+    """Un extrait de la liste. `winner` : équipe qui gagne le point (0 ou 1), `server` et `score` : fixés à la main.
+
+    `fault` : double faute, donc perdue par le serveur. `checked` : quelqu'un a vérifié que c'est bien un point.
+    """
+
+    id: int
+    start: float
+    end: float
+    winner: int | None = None
+    server: int | None = None
+    score: dict | None = None
+    serves: list[Serve] = field(default_factory=list)
+    fault: bool = False
+    checked: bool = True
+
+
+@dataclass
+class _Slot:
+    """Un point possible. `there` et `gone` : ce que coûte qu'il y en ait un, ou pas."""
+
+    clip: Clip | None
+    t: float
+    there: float
+    gone: float
+    winner: int | None = None
+    serve: Serve | None = None
+    server: int | None = None
+    score: dict | None = None
+    fault: bool = False
+
+
+# État avant un point : points de chaque équipe, serveur, serveur du jeu d'avant, jeux de chaque équipe, sets finis.
+START = (0, 0, 0, 0, 0, 0, ())
+
+
+def server_of(state: tuple) -> int:
+    a, b, s, q, ga, gb, _ = state
+    if not (ga == gb == 6) or not s:
+        return s
+    order = (s, MATE[q] or 0, MATE[s], q)  # au jeu décisif : un service, puis deux chacun
+    return order[((a + b + 1) // 2) % 4]
+
+
+def after(state: tuple, winner: int, golden: bool) -> list[tuple[float, tuple]]:
+    """États possibles après un point gagné par cette équipe, avec leur prix."""
+    a, b, s, q, ga, gb, sets = state
+    tie, points = ga == gb == 6, [a, b]
+    points[winner] += 1
+    mine, other = points[winner], points[1 - winner]
+    if tie:
+        won = mine >= 7 and mine - other >= 2
+    else:
+        won = mine >= 4 and (mine - other >= 2 or golden)
+        if mine == other == 4:
+            points = [3, 3]
+    if not won:
+        return [(0.0, (*points, s, q, ga, gb, sets))]
+    games = [ga, gb]
+    games[winner] += 1
+    x, y = games[winner], games[1 - winner]
+    over = tie or (x >= 6 and x - y >= 2)
+    if over:
+        sets, games = (*sets, tuple(games)), [0, 0]
+    if not s:
+        return [(0.0, (0, 0, 0, 0, *games, sets))]
+    foes = (3, 4) if s <= 2 else (1, 2)
+    turn = MATE[q]
+    # D'un set à l'autre, une équipe peut changer l'ordre de ses serveurs.
+    return [(0.0 if over or not turn or n == turn else ORDER, (0, 0, n, s, *games, sets)) for n in foes]
+
+
+def _slots(clips: list[Clip], loose: list[Serve]) -> list[_Slot]:
+    out, last = [], None
+    for clip in clips:
+        between = [s for s in loose if (last.end if last else 0) - 1 < s.t < clip.start]
+        gap = clip.start - last.end if last else 0
+        out += [_Slot(None, s.t, GLIMPSED + (1 - s.trust), 0.3 * s.trust, serve=s) for s in between]
+        if last and not between:
+            blind = 1 + min(int(gap // 90), 5)  # après une longue absence, plusieurs points ont pu passer
+            out += [_Slot(None, last.end + gap / 2, HIDDEN if blind == 1 else 2.5, 0.0) for _ in range(blind)]
+        for s in clip.serves[:-1]:
+            out.append(_Slot(clip, s.t, INSIDE, 1.5, serve=s))
+        twice = last is not None and clip.start < last.end - 0.5 and not clip.serves
+        main = clip.serves[-1] if clip.serves else None
+        gone = TWICE if twice or not clip.checked else FALSE if clip.fault else SKIPPED
+        if clip.score or clip.server:  # quelqu'un en a donné le score ou le serveur : c'est un point
+            gone = 1e6
+        out.append(_Slot(clip, clip.start, 0.0, gone, clip.winner, main, clip.server, clip.score, clip.fault))
+        last = clip
+    return out
+
+
+def _seen(slot: _Slot, state: tuple, golden: bool) -> float:
+    """Prix de ce qui a été lu ou fixé, si un point commence dans cet état."""
+    cost, server, serve = 0.0, server_of(state), slot.serve
+    if slot.server and server:
+        cost += 20 * (server != slot.server)
+    elif serve and server:
+        cost += (1.5 + 2.5 * serve.trust) * (server != serve.player)
+    a, b = state[:2]
+    if serve and serve.side is not None and not (golden and a == b == 3):  # au point en or, on choisit son côté
+        cost += (1 + 2 * serve.trust) * (serve.side != (a + b) % 2)
+    return cost
+
+
+def _set(state: tuple, score: dict) -> tuple:
+    return (*score["points"], *state[2:4], *score["games"], state[6])
+
+
+def _run(slots: list[_Slot], golden: bool, known: bool):
+    """Tous les chemins vraisemblables. Rend les arcs de chaque étape et le meilleur prix total."""
+    if known:  # le premier serveur peut être n'importe qui
+        layer = {(0, 0, s, 0, 0, 0, ()): 0.0 for s in (1, 2, 3, 4)}
+    else:
+        layer = {START: 0.0}
+    steps = []
+    for slot in slots:
+        arcs, coming = [], {}
+        for state, so_far in layer.items():
+            here = _set(state, slot.score) if slot.score else state
+            options = [(slot.gone, here, None)]
+            seen = _seen(slot, here, golden) + slot.there
+            noted = slot.winner
+            if noted is None and slot.fault and (server := server_of(here)):
+                noted = 1 - (server - 1) // 2
+            for w in (0, 1):
+                price = UNKNOWN if noted is None else FLIPPED * (w != noted)
+                options += [(seen + price + more, to, w) for more, to in after(here, w, golden)]
+            for cost, to, winner in options:
+                arcs.append((state, here, to, cost, winner))
+                if so_far + cost < coming.get(to, 1e9):
+                    coming[to] = so_far + cost
+        limit = min(coming.values()) + NEAR
+        kept = sorted((cost, state) for state, cost in coming.items() if cost <= limit)[:BEAM]
+        layer = {state: cost for cost, state in kept}
+        steps.append((slot, [arc for arc in arcs if arc[2] in layer]))
+    return steps, min(layer.values()), layer
+
+
+def _call(state: tuple, golden: bool) -> list[str]:
+    a, b, *_ = state
+    if state[4] == state[5] == 6:
+        return [str(a), str(b)]
+    if a == 4 or b == 4:
+        return ["Av.", "40"] if a == 4 else ["40", "Av."]
+    return [CALLS[a], CALLS[b]]
+
+
+def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None) -> dict:
+    """Score avant chaque point, jeux joués et anomalies. `golden` : point en or ; None, ce qui colle le mieux."""
+    if not clips:
+        return {"golden": bool(golden), "points": {}, "games": [], "sets": [], "alerts": [], "now": None}
+    slots = _slots(clips, list(loose))
+    known = any(s.serve or s.server for s in slots)
+    if not known:  # sans aucun service, rien ne contredit les notes : on les compte telles quelles
+        slots = [s for s in slots if s.clip]
+        for s in slots:
+            s.gone = s.gone if s.gone < SKIPPED and not s.fault else 1e6
+    runs = {rule: _run(slots, rule, known) for rule in ((False, True) if golden is None else (golden,))}
+    # À égalité d'indices, les avantages : la règle historique.
+    golden = runs[True][1] < runs[False][1] - 1 if golden is None else golden
+    steps, best, layer = runs[golden]
+    # Retour en arrière : ce que coûte, au mieux, la fin du match à partir de chaque état.
+    rest = {state: 0.0 for state in layer}
+    ahead = [rest]
+    for _, arcs in reversed(steps):
+        rest = {}
+        for state, _, to, cost, _ in arcs:
+            if to in ahead[-1] and cost + ahead[-1][to] < rest.get(state, 1e9):
+                rest[state] = cost + ahead[-1][to]
+        ahead.append(rest)
+    ahead.reverse()
+
+    out = {"golden": golden, "points": {}, "games": [], "alerts": []}
+    state = min(ahead[0], key=lambda s: ahead[0][s])
+    so_far = {s: 0.0 for s in ahead[0]}
+    game, inside = {"clips": [], "from": None}, defaultdict(int)
+    for (slot, arcs), later in zip(steps, ahead[1:]):
+        # Prix du meilleur match complet, selon ce qu'on affirme ici : le score est sûr si tout autre coûte nettement plus.
+        rivals, coming = defaultdict(lambda: 1e9), {}
+        for a, here, to, cost, winner in arcs:
+            if a in so_far and to in later:
+                total = so_far[a] + cost + later[to]
+                for claim in (("points", here[:2], here[4:]), ("games", here[4:]), ("server", server_of(here)), ("winner", winner)):
+                    rivals[claim] = min(rivals[claim], total)
+                coming[to] = min(coming.get(to, 1e9), so_far[a] + cost)
+        def sure(*claim):
+            return min([v for k, v in rivals.items() if k[0] == claim[0] and k != claim], default=1e9) - best >= SURE
+        arc = min((x for x in arcs if x[0] == state and x[2] in later), key=lambda x: x[3] + later[x[2]])
+        _, here, to, _, winner = arc
+        main = slot.clip is not None and slot.t == slot.clip.start
+        if winner is not None and not game["clips"]:
+            game["from"] = here
+        if main:
+            out["points"][slot.clip.id] = {
+                "server": server_of(here) or None, "sure_server": sure("server", server_of(here)),
+                "call": _call(here, golden), "games": list(here[4:6]), "sets": [list(s) for s in here[6]],
+                "sure": sure("points", here[:2], here[4:]), "sure_games": sure("games", here[4:]),
+                "counts": winner is not None, "winner": winner, "sure_winner": sure("winner", winner), "game": len(out["games"]),
+            }  # fmt: skip
+            game["clips"].append(slot.clip.id)
+        out["alerts"] += _doubts(slot, winner, here, main, sure("winner", winner))
+        inside["points"] += winner is not None
+        if winner is not None and to[4:] != here[4:]:
+            final = [here[0], here[1]]
+            final[winner] += 1
+            out["games"].append({
+                "server": here[2] or None, "winner": winner, "clips": game["clips"], "points": inside["points"],
+                "games": list(to[4:6]) if to[6] == here[6] else list(to[6][-1]), "set": len(here[6]),
+                "sure": sure("games", here[4:]), "tie": here[4] == here[5] == 6,
+            })  # fmt: skip
+            game, inside = {"clips": [], "from": None}, defaultdict(int)
+        state, so_far = to, coming
+    out["sets"] = [list(s) for s in state[6]]
+    rival = min((cost for s, cost in so_far.items() if (s[:2], s[4:]) != (state[:2], state[4:])), default=1e9)
+    out["now"] = {"server": server_of(state) or None, "call": _call(state, golden), "games": list(state[4:6]),
+                  "sets": [list(s) for s in state[6]], "clips": game["clips"], "sure": rival - best >= SURE}  # fmt: skip
+    return out
+
+
+def _doubts(slot: _Slot, winner: int | None, here: tuple, main: bool, sure: bool) -> list[dict]:
+    say = lambda kind, **more: [{"kind": kind, "t": round(slot.t, 1), "id": slot.clip.id if slot.clip else None, **more}]
+    if slot.clip is None:
+        return say("oublie", winner=winner if sure else None) if winner is not None else []
+    if not main:
+        return say("deux", winner=winner if sure else None) if winner is not None else []
+    if winner is None:
+        return say("premiere" if slot.fault else "double") if slot.clip.checked else []
+    if slot.winner is not None and winner != slot.winner:
+        return say("issue")
+    return []

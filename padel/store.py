@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS videos (
     ahead INTEGER NOT NULL DEFAULT 0,        -- points à garder d'avance pendant qu'on valide ; 0 : rien d'automatique
     by_hand INTEGER NOT NULL DEFAULT 0,      -- découpé à la main : le logiciel n'ajoute plus de points
     copy_of INTEGER REFERENCES videos ON DELETE SET NULL,  -- match recommencé à part : l'original
+    golden INTEGER,                          -- 1 : point en or, 0 : avantages ; NULL : d'après les points
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS points (
     player INTEGER, outcome TEXT,            -- gagnant, directe, provoquee, double_faute ; une faute est au joueur qui la commet
     forced_by INTEGER,                       -- adversaire qui a provoqué la faute, si on l'a dit
     first_fault INTEGER NOT NULL DEFAULT 0,  -- première balle de service ratée
+    server INTEGER, score TEXT,              -- serveur, et score avant ce point, quand on les a corrigés
     near_team INTEGER NOT NULL DEFAULT 1, near_swap INTEGER NOT NULL DEFAULT 0,
     far_swap INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0
 );
@@ -122,6 +124,9 @@ def setup() -> bool:
             ("videos", "copy_of", "INTEGER REFERENCES videos ON DELETE SET NULL"),
             ("points", "forced_by", "INTEGER"),
             ("points", "first_fault", "INTEGER NOT NULL DEFAULT 0"),
+            ("points", "server", "INTEGER"),
+            ("points", "score", "TEXT"),
+            ("videos", "golden", "INTEGER"),
         ]:
             if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")

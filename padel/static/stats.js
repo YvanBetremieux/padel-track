@@ -1,4 +1,5 @@
 // Étape 4 : stats par joueur et export des clips.
+import { games } from './score.js';
 import { activeJob, api, attempt, COLORS, fill, h, long, number, OUTCOMES, toast } from './base.js';
 
 export function statsView(root, video, { refresh }) {
@@ -28,6 +29,7 @@ export function statsView(root, video, { refresh }) {
         h('tbody', {}, s.players.map((p) => h('tr', { style: { '--c': COLORS[p.player] } },
           h('td', {}, p.name), h('td', {}, p.gagnant), h('td', {}, p.a_provoque), h('td', {}, p.directe), h('td', {}, p.double_faute), h('td', {}, p.provoquee),
           moves && h('td', {}, p.distance === undefined ? '' : `${number(p.distance)} m`), moves && h('td', {}, p.net === undefined ? '' : `${p.net} %`)))))),
+      games(s, video.players, async (on) => { await api(`videos/${video.id}/point-en-or`, { on }); await load(); }),
       s.sans_provoqueur > 0 && h('p', { class: 'muted small' }, `${s.sans_provoqueur} faute${s.sans_provoqueur > 1 ? 's' : ''} provoquée${s.sans_provoqueur > 1 ? 's' : ''} sans provoqueur indiqué : le point est compté pour l’équipe, mais pour aucun joueur dans la deuxième colonne.`),
       moves && h('p', { class: 'muted small' }, '* Estimé d’après le suivi, à prendre comme un ordre de grandeur. Au filet : à moins de 4 m.'),
       h('div', {}, h('a', { class: 'button', href: `/api/videos/${video.id}/points.csv` }, 'Télécharger les points (CSV)')));
