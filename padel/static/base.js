@@ -66,7 +66,7 @@ export function long(seconds) {
 
 export const number = (value, digits = 0) => value.toLocaleString('fr-FR', { maximumFractionDigits: digits, minimumFractionDigits: digits });
 export const COLORS = ['', '#ffc53d', '#ff7ab6', '#5be3b0', '#cdb4ff'];
-export const OUTCOMES = { gagnant: 'Coup gagnant', directe: 'Faute directe', provoquee: 'Faute provoquée' };
+export const OUTCOMES = { gagnant: 'Coup gagnant', directe: 'Faute directe', provoquee: 'Faute provoquée', double_faute: 'Double faute' };
 export const activeJob = (video, kind) => video.jobs.find((j) => j.kind === kind && j.status !== 'fini');
 
 /** Un champ par joueur, enregistré dès qu'on en sort. */

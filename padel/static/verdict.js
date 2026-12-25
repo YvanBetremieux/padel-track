@@ -1,7 +1,7 @@
 // Qui joue la dernière balle, et comment le point se finit : boutons, touches et résumé, partagés par les vues.
 import { COLORS, h, number, OUTCOMES } from './base.js';
 
-export const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee' };
+export const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee', s: 'double_faute' };
 
 /** Les deux adversaires de celui qui commet une faute provoquée : l'un d'eux l'a provoquée. */
 export const forcers = (p) => (p?.outcome === 'provoquee' && p.player ? (p.player <= 2 ? [3, 4] : [1, 2]) : []);
@@ -22,10 +22,10 @@ export function verdictKey({ digit, key }, { choose, force }) {
 
 export function verdict(point, names, { off = !point, choose }) {
   return [
-    h('span', { class: 'muted small' }, 'Qui joue la dernière balle ? Pour une faute, directe ou provoquée, celui qui la rate.'),
+    h('span', { class: 'muted small' }, 'Qui joue la dernière balle ? Pour une faute, celui qui la rate ; pour une double faute, le serveur.'),
     h('div', { class: 'choices' }, names.map((name, i) => h('button', { disabled: off, style: { '--c': COLORS[i + 1] }, 'aria-pressed': String(point?.player === i + 1), onclick: () => choose('player', i + 1) },
       h('span', { class: 'who' }, name), h('kbd', {}, i + 1)))),
-    h('div', { class: 'choices three' }, Object.entries(OUTCOME_KEYS).map(([key, value]) => h('button', { disabled: off, 'aria-pressed': String(point?.outcome === value), onclick: () => choose('outcome', value) },
+    h('div', { class: 'choices ends' }, Object.entries(OUTCOME_KEYS).map(([key, value]) => h('button', { disabled: off, 'aria-pressed': String(point?.outcome === value), onclick: () => choose('outcome', value) },
       h('span', {}, OUTCOMES[value]), h('kbd', {}, key.toUpperCase())))),
     point?.outcome === 'provoquee' && h('span', { class: 'muted small' }, point.player ? 'Provoquée par quel adversaire ? Facultatif.' : 'Choisis d’abord qui rate la balle, puis qui a provoqué la faute.'),
     forcers(point).length > 0 && h('div', { class: 'choices two' }, forcers(point).map((n, rank) => h('button', { style: { '--c': COLORS[n] }, 'aria-pressed': String(point.forced_by === n), onclick: () => choose('forced_by', n) },

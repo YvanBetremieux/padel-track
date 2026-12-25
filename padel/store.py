@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS points (
     start REAL NOT NULL, end REAL NOT NULL,
     status TEXT NOT NULL DEFAULT 'propose',  -- propose, valide, supprime
     manual INTEGER NOT NULL DEFAULT 0,
-    player INTEGER, outcome TEXT,            -- gagnant, directe, provoquee ; une faute est au joueur qui la commet
+    player INTEGER, outcome TEXT,            -- gagnant, directe, provoquee, double_faute ; une faute est au joueur qui la commet
     forced_by INTEGER,                       -- adversaire qui a provoqué la faute, si on l'a dit
     near_team INTEGER NOT NULL DEFAULT 1, near_swap INTEGER NOT NULL DEFAULT 0,
     far_swap INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0

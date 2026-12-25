@@ -12,7 +12,7 @@ from padel.tracks import (
     Activity, Tracks, activity, another, compare, identify, margins, movement, rallies, widen,
 )  # fmt: skip
 
-OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": "Faute provoquée"}
+OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": "Faute provoquée", "double_faute": "Double faute"}
 FIELDS = (
     "id", "start", "end", "status", "manual", "player", "outcome", "forced_by",
     "near_team", "near_swap", "far_swap", "locked",

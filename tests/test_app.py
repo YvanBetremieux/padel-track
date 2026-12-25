@@ -627,6 +627,27 @@ def test_only_an_analysed_match_can_be_started_over(client, clip):
     assert client.post("/api/videos/99/recommencer").status_code == 404
 
 
+def test_a_double_fault_is_the_servers_and_gives_the_point_away(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    ids = [p["id"] for p in client.get(f"{url}/points").json()["points"]]
+    said = client.post(f"{url}/points/set", json={"id": ids[0], "player": 3, "outcome": "double_faute"})
+    assert said.status_code == 200 and said.json()["points"][0]["outcome"] == "double_faute"
+    assert client.post(f"{url}/points/set", json={"id": ids[0], "forced_by": 1}).status_code == 400  # personne ne la provoque
+    client.post(f"{url}/points/validate", json={"id": ids[0]})
+    stats = client.get(f"{url}/stats").json()
+    assert stats["teams"] == [1, 0] and stats["sans_issue"] == 0
+    assert [(p["double_faute"], p["directe"]) for p in stats["players"]] == [(0, 0), (0, 0), (1, 0), (0, 0)]
+    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 3;Double faute;")
+
+    wait(client, video_id)
+    client.post(f"{url}/export", json={"quoi": "joueurs", "joueurs": [3], "issues": ["double_faute"]})
+    wait(client, video_id)
+    job = next(j for j in client.get(url).json()["jobs"] if j["kind"] == "export")
+    assert job["status"] == "fini" and job["result"]["clips"] == 1
+    assert [f.name for f in (store.folder(video_id) / "export").rglob("001_double_faute_*.mp4")]
+
+
 def test_measures_hold_the_match_and_nothing_personal(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"

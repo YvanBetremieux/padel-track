@@ -20,7 +20,7 @@ Sans le double-clic : `uv run --no-dev python -m padel`.
 
 Deux façons de découper un match : laisser le logiciel proposer les points (étapes 1 à 3), ou le faire toi-même.
 
-**Découper moi-même** : dès que la vidéo est prête, sans terrain ni analyse. Regarde le match et appuie sur `Entrée` au service, puis à la fin du point. À la place du second `Entrée`, une touche de joueur (`1` à `4`) ou d'issue (`G` `D` `P`) finit le point et le note en même temps. La lecture accélère entre les points et ralentit pendant, aux vitesses de ton choix. Chaque point est enregistré aussitôt, et déjà validé. Les flèches avancent ici de 5 s (1 s avec Maj). Sans analyse, les stats n'ont ni distance ni temps au filet.
+**Découper moi-même** : dès que la vidéo est prête, sans terrain ni analyse. Regarde le match et appuie sur `Entrée` au service, puis à la fin du point. À la place du second `Entrée`, une touche de joueur (`1` à `4`) ou d'issue (`G` `D` `P` `S`) finit le point et le note en même temps. La lecture accélère entre les points et ralentit pendant, aux vitesses de ton choix. Chaque point est enregistré aussitôt, et déjà validé. Les flèches avancent ici de 5 s (1 s avec Maj). Sans analyse, les stats n'ont ni distance ni temps au filet.
 
 1. **Terrain** : clique les repères du terrain (6 au minimum). Les lignes calculées se dessinent sur l'image. Passe ceux que tu ne vois pas, sans les deviner.
 2. **Analyse** : essaie d'abord sur quelques minutes (durée au choix) pour voir la qualité et la vitesse, puis demande les 10 points suivants (ou 5, 20, 50, tous), ou lance le match entier : ce qui est déjà analysé n'est pas refait. Les points suivants arrivent dans la liste dès qu'ils sont prêts, donc tu valides pendant que la recherche continue, et elle peut toujours garder quelques points d'avance. L'analyse reprend où elle en était après une pause ou un arrêt. « Le match commence ici », sous le lecteur, fait ignorer l'échauffement.
@@ -33,7 +33,7 @@ Deux façons de découper un match : laisser le logiciel proposer les points (é
 | Touche | Action |
 | --- | --- |
 | `1` à `4` | joueur qui joue la dernière balle (pour une faute, celui qui la rate) |
-| `G` `D` `P` | coup gagnant, faute directe, faute provoquée |
+| `G` `D` `P` `S` | coup gagnant, faute directe, faute provoquée, double faute au service |
 | `5` `6` | après une faute provoquée : l'adversaire qui l'a provoquée (facultatif) |
 | `Entrée` | valider et passer au suivant |
 | `⌫` `Z` | supprimer, annuler |
