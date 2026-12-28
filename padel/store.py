@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS frames (
     video_id INTEGER NOT NULL REFERENCES videos ON DELETE CASCADE, t REAL NOT NULL, people TEXT NOT NULL,
     PRIMARY KEY (video_id, t)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS balls (           -- passages où la balle a été cherchée, sans chevauchement
+    video_id INTEGER NOT NULL REFERENCES videos ON DELETE CASCADE, start REAL NOT NULL, end REAL NOT NULL,
+    path TEXT NOT NULL,                      -- [instant, x, y, 1 : vue ou 0 : devinée entre deux images]
+    PRIMARY KEY (video_id, start)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS learned (sound INTEGER PRIMARY KEY, report TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS proposals (
     video_id INTEGER NOT NULL REFERENCES videos ON DELETE CASCADE, start REAL NOT NULL, end REAL NOT NULL

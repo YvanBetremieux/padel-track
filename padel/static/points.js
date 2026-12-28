@@ -1,12 +1,13 @@
 // Étape 3 : valider les points au clavier.
 import { api, attempt, clock, fill, h, nextPoints, number, toast } from './base.js';
+import { ballPanel } from './ball.js';
 import { clipBar, controls, matchLine, matchStart, Player } from './player.js';
 import { called, doubts, gameTitle, scoring } from './score.js';
 import { forcers, pressed, tag, verdict, verdictKey } from './verdict.js';
 
 export function pointsView(root, video, { refresh, go }) {
   const player = new Player(video);
-  let points = [], quality = null, score = null, canUndo = false, sensitivity = 0, margins = null, learning = null, rhythm = null, current = null, busy = false;
+  let points = [], quality = null, score = null, canUndo = false, ball = null, sensitivity = 0, margins = null, learning = null, rhythm = null, current = null, busy = false;
 
   const list = h('div', { class: 'panel list' });
   const panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' });
@@ -38,6 +39,7 @@ export function pointsView(root, video, { refresh, go }) {
     fill(around, pick('before', 'Avant l’engagement'), pick('after', 'Après le point'),
       h('p', { class: 'muted small' }, margins.sound ? 'Le son des frappes aide à trouver le début et la fin.' : 'Pas de son exploitable : la fin des points est moins sûre. Augmente la marge si des points sont coupés.'));
   }
+  const tracking = ballPanel(video, { from: () => find(current)?.start ?? player.time, refresh });
   const lessons = h('div', { class: 'panel stack' });
   const following = h('div', { class: 'panel' });
   function drawFollowing() {
@@ -70,13 +72,13 @@ export function pointsView(root, video, { refresh, go }) {
           l.on && l.used > 0 && l.used !== l.points && say(`Découpe actuelle : apprise de ${l.used} points.`),
         ],
       l.checked > 0 && h('details', { class: 'small' }, h('summary', {}, 'Aider à améliorer la découpe'),
-        say('Enregistre un petit fichier avec la position des joueurs, l’instant des frappes et tes corrections, pour tous tes matchs analysés. Il ne contient ni image, ni son, ni nom, et ne part nulle part : c’est toi qui choisis de le donner.'),
+        say('Enregistre un petit fichier avec la position des joueurs et de la balle, l’instant des frappes et tes corrections, pour tous tes matchs analysés. Il ne contient ni image, ni son, ni nom, et ne part nulle part : c’est toi qui choisis de le donner.'),
         h('a', { class: 'button', href: '/api/mesures.zip' }, 'Enregistrer mes mesures')));
     clearTimeout(waiting);
     if (l.busy) waiting = setTimeout(attempt(async () => { const data = await api(`videos/${video.id}/points`); if (!busy) accept(data); }), 1500);
   }
   const find = (id) => points.find((p) => p.id === id);
-  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, sensitivity, margins, learning } = data); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); draw(); };
+  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning } = data); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length); draw(); };
 
   function open(point, play = true) {
     current = point?.id ?? null;
@@ -190,6 +192,7 @@ export function pointsView(root, video, { refresh, go }) {
     h('div', {}, title, player.el, clip.el, edges, bar, line.el, begin.el, panel),
     h('div', { class: 'stack' },
       h('div', { class: 'panel' }, player.radar),
+      tracking.el,
       video.by_hand ? h('div', { class: 'panel stack' }, h('h3', {}, 'Découpé à la main'),
         h('p', { class: 'muted small' }, 'Le logiciel n’ajoute plus de points à ce match.'),
         h('div', {}, h('button', { onclick: () => go(video.id, 'decoupe') }, 'Continuer à découper')))
@@ -240,7 +243,7 @@ export function pointsView(root, video, { refresh, go }) {
       h('div', { class: 'row tools' },
         h('span', { class: 'muted small' }, 'Mauvais joueurs ?'),
         tool('Changement de côté à partir d’ici', 'X', ACTIONS.x, none), tool('Inverser les 2 proches', 'J', ACTIONS.j, none), tool('Inverser les 2 opposés', 'K', ACTIONS.k, none)),
-      h('p', { class: 'muted small' }, h('kbd', {}, 'Espace'), ' lecture, ', h('kbd', {}, '←'), ' ', h('kbd', {}, '→'), ' 1 s (avec Maj : 0,1 s), ', h('kbd', {}, '↑'), ' ', h('kbd', {}, '↓'), ' point précédent ou suivant. Sous la vidéo, la barre du point : la courbe est la vitesse des joueurs, les traits sont les frappes. Deux échanges y sont séparés par un creux.'));
+      h('p', { class: 'muted small' }, h('kbd', {}, 'Espace'), ' lecture, ', h('kbd', {}, '←'), ' ', h('kbd', {}, '→'), ' 1 s (avec Maj : 0,1 s), ', h('kbd', {}, '↑'), ' ', h('kbd', {}, '↓'), ' point précédent ou suivant. Sous la vidéo, la barre du point : la courbe est la vitesse des joueurs, les traits sont les frappes, le vert est la balle suivie. Deux échanges y sont séparés par un creux.'));
   }
 
   const start = attempt(async (play = true) => { rhythm = await api(`videos/${video.id}/rythme`); accept(await api(`videos/${video.id}/points`)); open(points.find((p) => p.status === 'propose') ?? points[0], play); });
@@ -262,11 +265,28 @@ export function pointsView(root, video, { refresh, go }) {
     const fresh = points.length - count;
     if (waiting && fresh > 0) toast(`${fresh} nouveau${fresh > 1 ? 'x' : ''} point${fresh > 1 ? 's' : ''} à valider.`);
   });
+  /** La balle vient d'être suivie dans un point de plus : son trajet apparaît, sans toucher au reste de la page. */
+  let shown = null;
+  const follow = attempt(async () => {
+    const job = video.jobs.find((j) => j.kind === 'balle'), now = job && `${job.id} ${job.params.points ?? 0} ${job.status}`;
+    if (now === shown) return;
+    const first = shown === null;
+    shown = now;
+    if (first) return;
+    const [data, pace] = await Promise.all([api(`videos/${video.id}/points`), api(`videos/${video.id}/rythme`)]);
+    ({ ball } = data);
+    rhythm = pace;
+    player.balls.clear();
+    tracking.draw(ball, points.length);
+    clip.show(find(current), rhythm);
+  });
+  follow();
   draw();
   start();
   return {
     update: (_, finished) => {
       if (changed()) drawFollowing();
+      follow();
       stale ||= finished.includes('analyse') || video.points.propose + video.points.valide !== points.length;
       if (stale) arrive();
     },

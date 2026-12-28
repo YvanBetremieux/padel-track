@@ -2,11 +2,21 @@
 import { api, attempt, clock, COLORS, fill, h, toast } from './base.js';
 
 const CHUNK = 30; // secondes de positions chargées à la fois
+const TAIL = 0.6; // secondes de trajet dessinées derrière la balle
+const BALL = '#ff4d4d', GUESSED = '#ffa94d';
+
+/** Rang du premier élément de `list` après l'instant t. */
+function after(list, t, time) {
+  let low = 0, high = list.length;
+  while (low < high) { const mid = (low + high) >> 1; if (time(list[mid]) <= t) low = mid + 1; else high = mid; }
+  return low;
+}
 
 export class Player {
   constructor(video) {
     this.video = video;
     this.chunks = new Map();
+    this.balls = new Map();
     this.overlay = true;
     this.media = h('video', { src: `/api/videos/${video.id}/lecture.mp4`, preload: 'auto', playsinline: true });
     this.canvas = h('canvas');
@@ -36,7 +46,7 @@ export class Player {
     if (this.range) this.seek(start);
   }
 
-  forget() { this.chunks.clear(); }
+  forget() { this.chunks.clear(); this.balls.clear(); }
 
   step() {
     const { media, range } = this;
@@ -47,20 +57,23 @@ export class Player {
     this.draw();
   }
 
+  /** Données autour de l'instant t, chargées par tranches et un peu en avance. */
+  load(cache, name, t) {
+    const key = Math.floor(t / CHUNK);
+    for (const k of [key, key + 1]) {
+      if (cache.has(k) || k * CHUNK > this.video.info.duration) continue;
+      const list = [];
+      cache.set(k, list);
+      api(`videos/${this.video.id}/${name}?start=${Math.max(0, k * CHUNK - 1)}&end=${(k + 1) * CHUNK + 1}`)
+        .then((rows) => list.push(...rows)).catch(() => cache.delete(k));
+    }
+    return cache.get(key) ?? [];
+  }
+
   /** Positions à l'instant t, interpolées entre deux images analysées. */
   at(t) {
     if (!this.video.analysed) return {};
-    const key = Math.floor(t / CHUNK);
-    for (const k of [key, key + 1]) {
-      if (this.chunks.has(k) || k * CHUNK > this.video.info.duration) continue;
-      const list = [];
-      this.chunks.set(k, list);
-      api(`videos/${this.video.id}/joueurs?start=${k * CHUNK - 1}&end=${(k + 1) * CHUNK + 1}`)
-        .then((rows) => list.push(...rows)).catch(() => this.chunks.delete(k));
-    }
-    const list = this.chunks.get(key) ?? [];
-    let low = 0, high = list.length;
-    while (low < high) { const mid = (low + high) >> 1; if (list[mid].t <= t) low = mid + 1; else high = mid; }
+    const list = this.load(this.chunks, 'joueurs', t), low = after(list, t, (x) => x.t);
     const a = list[low - 1], b = list[low], out = {};
     const mix = (u, v, r) => u.map((x, i) => x + (v[i] - x) * r);
     for (const n of [1, 2, 3, 4]) {
@@ -111,6 +124,35 @@ export class Player {
       c.fillStyle = '#101418';
       c.fillText(name, a + 3 * ratio, b - ratio);
     }
+    this.drawBall(c, media.currentTime, ([, x, y]) => [x * scale + dx, y * scale + dy], ratio);
+  }
+
+  /** La balle sur l'image affichée, et son trajet juste avant. Entre deux images elle va trop vite pour deviner. */
+  drawBall(c, t, place, ratio) {
+    const list = this.load(this.balls, 'balle', t), end = after(list, t + 0.005, ([at]) => at);
+    c.lineCap = 'round';
+    for (let i = end - 1; i > 0 && t - list[i - 1][0] < TAIL; i--) {
+      if (list[i][0] - list[i - 1][0] > 0.15) continue; // perdue de vue entre les deux
+      const fresh = 1 - (t - list[i][0]) / TAIL;
+      c.globalAlpha = 0.15 + 0.85 * fresh;
+      c.strokeStyle = BALL;
+      c.lineWidth = (1.5 + 2 * fresh) * ratio;
+      c.beginPath();
+      c.moveTo(...place(list[i - 1]));
+      c.lineTo(...place(list[i]));
+      c.stroke();
+    }
+    c.globalAlpha = 1;
+    const last = list[end - 1];
+    if (!last || t - last[0] > 0.06) return;
+    c.beginPath();
+    c.arc(...place(last), 11 * ratio, 0, 7);
+    c.globalCompositeOperation = 'destination-out'; // rien par-dessus la balle elle-même
+    c.fill();
+    c.globalCompositeOperation = 'source-over';
+    c.strokeStyle = last[3] ? BALL : GUESSED;
+    c.lineWidth = 2.5 * ratio;
+    c.stroke();
   }
 
   drawRadar(players) {
@@ -167,7 +209,7 @@ export function matchStart(player, { key, hint, at = () => player.time, done }) 
 export function clipBar(player) {
   const shape = h('svg', { viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' }), cursor = h('b');
   const el = h('div', { class: 'clip', role: 'slider', tabindex: 0, 'aria-label': 'Position dans le point', hidden: true,
-    title: 'Glisse pour te placer. La courbe est la vitesse des joueurs, les traits sont les frappes.' }, shape, cursor);
+    title: 'Glisse pour te placer. La courbe est la vitesse des joueurs, les traits sont les frappes, le vert en bas est la balle suivie.' }, shape, cursor);
   let clip = null, wanted = null, dragging = false, resume = false;
 
   const aim = (e) => {
@@ -213,13 +255,15 @@ export function clipBar(player) {
     el.setAttribute('aria-valuemin', clip.start);
     el.setAttribute('aria-valuemax', clip.end);
     const x = (t) => ((1000 * (t - clip.start)) / (clip.end - clip.start)).toFixed(1);
-    const { start = 0, step = 1, pace = [], hits = [] } = rhythm ?? {};
+    const { start = 0, step = 1, pace = [], hits = [], ball = [] } = rhythm ?? {};
+    const inside = ball.filter(([a, b]) => b > clip.start && a < clip.end).map(([a, b]) => [Math.max(a, clip.start), Math.min(b, clip.end)]);
     const first = Math.max(0, Math.floor((clip.start - start) / step)), last = Math.min(pace.length - 1, Math.ceil((clip.end - start) / step));
     let curve = '';
     for (let i = first; i <= last; i++) curve += `L${x(start + i * step)} ${(100 - 32 * Math.min(pace[i], 3)).toFixed(1)}`;
     fill(shape,
       curve && h('path', { class: 'pace', d: `M${x(start + first * step)} 100${curve}L${x(start + last * step)} 100Z` }),
-      h('path', { class: 'hits', 'vector-effect': 'non-scaling-stroke', d: hits.filter((t) => t >= clip.start && t <= clip.end).map((t) => `M${x(t)} 0V26`).join('') }));
+      h('path', { class: 'hits', 'vector-effect': 'non-scaling-stroke', d: hits.filter((t) => t >= clip.start && t <= clip.end).map((t) => `M${x(t)} 0V26`).join('') }),
+      h('path', { class: 'ball', d: inside.map(([a, b]) => `M${x(a)} 90H${x(b)}V100H${x(a)}Z`).join('') }));
   }
   return { el, show };
 }

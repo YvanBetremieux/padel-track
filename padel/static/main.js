@@ -13,7 +13,7 @@ const TABS = {
   decoupe: { name: 'Découper moi-même', view: handView, open: (v) => v.ready },
   stats: { name: 'Stats et clips', view: statsView, open: (v) => v.analysed || v.points.valide > 0 },
 };
-const JOBS = { import: 'Préparation de la vidéo', analyse: 'Analyse', export: 'Export' };
+const JOBS = { import: 'Préparation de la vidéo', analyse: 'Analyse', balle: 'Suivi de la balle', export: 'Export' };
 
 let current = null; // { video, tab, view }
 let poll;

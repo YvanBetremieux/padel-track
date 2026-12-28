@@ -1,4 +1,5 @@
-# Vidéos, résultats et poids : jamais dans git (le dépôt est public)
+# Vidéos, résultats et poids : jamais dans git (le dépôt est public).
+# Seule exception : padel/ball.npz, le modèle de la balle (0,2 Mo, aucune image dedans).
 videos/
 telechargement/
 data/

@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field, model_validator
 
+from padel import ball
 from padel import points as pts
 from padel.court import EXACT, LANDMARKS, MIN_POINTS, fit, suspect
 from padel.learn import MINIMUM
@@ -269,6 +270,7 @@ def start_over(video_id: int):
             [name, video_id],
         ).lastrowid
         c.execute("INSERT INTO frames SELECT ?, t, people FROM frames WHERE video_id = ?", [copy, video_id])
+        c.execute("INSERT INTO balls SELECT ?, start, end, path FROM balls WHERE video_id = ?", [copy, video_id])
         for file in ("tracks.npz", "hits.npy"):
             if (home / file).exists():
                 shutil.copyfile(home / file, folder(copy) / file)
@@ -541,6 +543,36 @@ def positions(video_id: int, start: float, end: float):
     return out
 
 
+class Follow(BaseModel):
+    start: float = Field(0, ge=0)
+    trial: bool = False  # environ 1 minute de vidéo, à partir de `start`
+
+
+TRIAL = 60
+
+
+@app.post("/api/videos/{video_id}/balle")
+def follow_ball(video_id: int, body: Follow):
+    """Cherche la balle dans les points qui ne l'ont pas encore."""
+    with db(alone=True) as c:
+        find(c, video_id)
+        if c.execute(
+            "SELECT 1 FROM jobs WHERE video_id = ? AND kind = 'balle' AND status IN ('attente', 'en cours')", [video_id]
+        ).fetchone():
+            raise HTTPException(409, "La balle est déjà en train d'être suivie.")
+        c.execute("DELETE FROM jobs WHERE video_id = ? AND kind = 'balle'", [video_id])  # seul le dernier sert
+        add_job(c, video_id, "balle", {"debut": body.start, "secondes": TRIAL if body.trial else None})
+        result = describe(c, video_id)
+    runner.wake.set()
+    return result
+
+
+@app.get("/api/videos/{video_id}/balle")
+def ball_path(video_id: int, start: float, end: float):
+    with db() as c:
+        return ball.followed(c, video_id, start, min(end, start + 120))
+
+
 @app.get("/api/videos/{video_id}/rythme")
 def rhythm(video_id: int):
     """Vitesse moyenne des joueurs et frappes : de quoi voir une pause à l'intérieur d'un point."""
@@ -548,9 +580,11 @@ def rhythm(video_id: int):
         find(c, video_id)
         tracks = pts.get_tracks(video_id)
         a = pts.get_activity(c, video_id, tracks) if tracks is not None else None
+        seen = ball.runs(ball.followed(c, video_id))
     if a is None or not len(a.grid):
-        return {"start": 0, "step": 1 / RATE, "pace": [], "hits": []}
+        return {"start": 0, "step": 1 / RATE, "pace": [], "hits": [], "ball": seen}
     return {
+        "ball": seen,
         "start": round(float(a.grid[0]), 3),
         "step": 1 / RATE,
         "pace": a.pace.round(2).tolist(),
@@ -567,8 +601,11 @@ def review(c, video_id: int) -> dict:
     before, after = pts.around(video, sound)
     teacher.look(c, sound)
     known = pts.learned(c, sound)
+    points = pts.played(c, video_id, "propose", "valide")
+    left = ball.missing(c, video_id, points, video["info"]["duration"])
     return {
-        "points": pts.played(c, video_id, "propose", "valide"),
+        "points": points,
+        "ball": {"left": len(left), "seconds": round(sum(b - a for a, b in left), 1)},
         "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
         "quality": pts.quality(c, video_id),
         "score": pts.scoreboard(c, video_id),

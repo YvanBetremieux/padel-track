@@ -53,7 +53,7 @@ class Job:
     def run(self) -> None:
         if not self.source.exists():
             raise FileNotFoundError(f"Le fichier vidéo a été déplacé ou supprimé : {self.source}")
-        result = {"import": self.prepare, "analyse": self.analyse, "export": self.export}[self.kind]()
+        result = {"import": self.prepare, "analyse": self.analyse, "balle": self.ball, "export": self.export}[self.kind]()
         with db() as c:
             c.execute(
                 "UPDATE jobs SET status = 'fini', progress = 1, message = '', result = ? WHERE id = ?",
@@ -340,6 +340,49 @@ class Job:
         with db() as c:
             c.execute("DELETE FROM frames WHERE video_id = ? AND (t < ? OR t > ?)", [self.video["id"], low, high])
         return round(low, 2), round(high, 2)
+
+    def ball(self) -> dict:
+        """Suit la balle dans les points où ce n'est pas encore fait, un par un. Un essai s'arrête après `secondes` de vidéo."""
+        from padel import ball
+
+        p, video_id, length = self.params, self.video["id"], self.video["info"]["duration"]
+        self.tell(self.progress, "Chargement du modèle", force=True)
+        eye, spent = None, p.setdefault("temps", 0.0)
+        done, count = p.setdefault("fait", 0.0), p.setdefault("points", 0)
+        while True:
+            with db() as c:  # à chaque fois : les points ont pu changer entre-temps
+                todo = ball.missing(c, video_id, pts.played(c, video_id, "propose", "valide"), length)
+            if p.get("secondes"):  # l'essai commence au point que l'on regarde
+                todo = [s for s in todo if s[1] > p["debut"]] or todo
+            if not todo or (p.get("secondes") and done >= p["secondes"]):
+                break
+            left = sum(b - a for a, b in todo)
+            if p.get("secondes"):
+                left = max(todo[0][1] - todo[0][0], min(left, p["secondes"] - done))
+            eye = eye or ball.Ball(tuple(self.video["content"]))
+            began, (start, end) = time.monotonic(), todo[0]
+
+            def on_time(t: float) -> None:
+                read, taken = done + t - start, spent + time.monotonic() - began
+                text = f"{count} point{'s' if count > 1 else ''} fait{'s' if count > 1 else ''}" if count else "Recherche de la balle"
+                rest = f", encore {duration((done + left - read) * taken / read)}" if read > 5 else ""
+                self.tell(read / (done + left), text + rest)
+
+            path = eye.follow(self.source, start, end, on_time)
+            spent, done, count = spent + time.monotonic() - began, done + end - start, count + 1
+            p |= {"temps": round(spent, 2), "fait": round(done, 2), "points": count}
+            with db(alone=True) as c:
+                ball.keep(c, video_id, start, end, path)
+                c.execute("UPDATE jobs SET params = ? WHERE id = ?", [json.dumps(p), self.id])
+        images = max(eye.count, 1) if eye else 1
+        return {
+            "secondes": round(done, 1),
+            "points": count,
+            "vitesse": round(done / spent, 2) if spent else None,
+            "calcul": eye.device if eye else None,
+            "note": eye.note if eye else "",
+            "ms_par_image": {k: round(1000 * v / images, 1) for k, v in eye.spent.items()} if eye else {},
+        }
 
     def export(self) -> dict:
         """Match sans les pauses, ou clips par joueur avec un montage chacun."""
