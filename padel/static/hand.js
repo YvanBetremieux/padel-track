@@ -134,7 +134,12 @@ export function handView(root, video, { refresh, go }) {
     const hand = !!video.by_hand, live = begun !== null, point = find(target), names = video.players, todo = points.filter((p) => p.status !== 'valide').length;
     fill(summary, h('h2', {}, `${points.length} point${points.length > 1 ? 's' : ''}`),
       hand && score && scoring(live ? null : point, score, names, (now) => push(async () => accept(await edit('set', { id: point.id, ...now })))),
-      hand && score && doubts(score, names, (a) => (find(a.id) ? open(find(a.id)) : player.seek(Math.max(0, a.t - 3)))),
+      hand && score && doubts(score, names, {
+        open: (a) => (find(a.id) ? open(find(a.id)) : player.seek(Math.max(0, a.t - 3))),
+        // La découpe à la main ajoute elle-même une seconde de chaque côté.
+        add: (a) => push(async () => { const data = await edit('cut', { start: a.span[0] + 1, end: a.span[1] - 1 }); accept(data); open(find(data.show)); toast('Extrait ajouté : il reste à le noter.'); }),
+        nothing: (a) => push(async () => { accept(await edit('nothing', { at: a.t })); toast(`Noté : pas de point à ${clock(a.t)}. Z pour annuler.`); }),
+      }),
       hand && points.length > 0 && [
         h('p', { class: 'muted small' }, `Découpé jusqu’à ${clock(reached())} sur ${clock(video.info.duration)}.`),
         h('div', {}, h('button', { onclick: resume }, 'Reprendre là'))],

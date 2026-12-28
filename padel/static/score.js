@@ -55,8 +55,10 @@ export function scoring(point, score, names, set) {
   return parts;
 }
 
-/** Ce qui cloche, en mots, et où. */
-export function doubts(score, names, open) {
+let unfolded = false; // la liste reste ouverte quand on en corrige plusieurs à la suite
+
+/** Ce qui cloche, en mots, et où. `add` et `nothing` répondent à un point qui semble manquer. */
+export function doubts(score, names, { open, add, nothing }) {
   const all = score.alerts;
   if (!all.length) return null;
   const by = (a) => (a.winner === null || a.winner === undefined ? '' : `, gagné par ${teams(names)[a.winner]}`);
@@ -67,9 +69,13 @@ export function doubts(score, names, open) {
     premiere: () => 'le même joueur ressert du même côté juste après : ce n’était peut-être que la première balle',
     issue: () => 'le jeu ne tombe pas juste : vérifie qui gagne ce point',
   };
-  return h('details', { class: 'small doubts' }, h('summary', {}, `${all.length} endroit${s(all.length)} à vérifier pour le score`),
+  return h('details', { class: 'small doubts', open: unfolded, ontoggle: (e) => (unfolded = e.target.open) }, h('summary', {}, `${all.length} endroit${s(all.length)} à vérifier pour le score`),
     h('p', { class: 'muted' }, 'Le score en tient déjà compte, mais rien n’est corrigé sans toi.'),
-    all.map((a) => h('button', { onclick: () => open(a) }, h('b', {}, clock(a.t)), h('span', {}, say[a.kind](a)))));
+    all.map((a) => h('div', { class: 'doubt' },
+      h('button', { class: 'where', title: 'Voir ce moment', onclick: () => open(a) }, h('b', {}, clock(a.t)), h('span', {}, say[a.kind](a))),
+      a.kind === 'oublie' && h('div', { class: 'row' },
+        a.span && h('button', { title: 'Crée l’extrait autour de ce service. Tu n’as plus qu’à le noter.', onclick: () => add(a) }, 'Ajouter ce point'),
+        h('button', { title: 'Le score ne comptera pas de point ici.', onclick: () => nothing(a) }, a.span ? 'Ce n’est pas un point' : 'Il ne manque rien ici')))));
 }
 
 /** Pour l'onglet des stats : jeux, règle à égalité, et service de chacun. */

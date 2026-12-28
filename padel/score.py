@@ -103,13 +103,15 @@ def after(state: tuple, winner: int, golden: bool) -> list[tuple[float, tuple]]:
     return [(0.0 if over or not turn or n == turn else ORDER, (0, 0, n, s, *games, sets)) for n in foes]
 
 
-def _slots(clips: list[Clip], loose: list[Serve]) -> list[_Slot]:
+def _slots(clips: list[Clip], loose: list[Serve], nothing: list[float] = ()) -> list[_Slot]:
     out, last = [], None
     for clip in clips:
-        between = [s for s in loose if (last.end if last else 0) - 1 < s.t < clip.start]
+        since = (last.end if last else 0) - 1
+        empty = [t for t in nothing if since < t < clip.start]  # quelqu'un a regardé : il ne manque rien ici
+        between = [s for s in loose if since < s.t < clip.start and all(abs(s.t - t) > 1 for t in empty)]
         gap = clip.start - last.end if last else 0
         out += [_Slot(None, s.t, GLIMPSED + (1 - s.trust), 0.3 * s.trust, serve=s) for s in between]
-        if last and not between:
+        if last and not between and not empty:
             blind = 1 + min(int(gap // 90), 5)  # après une longue absence, plusieurs points ont pu passer
             out += [_Slot(None, last.end + gap / 2, HIDDEN if blind == 1 else 2.5, 0.0) for _ in range(blind)]
         for s in clip.serves[:-1]:
@@ -180,11 +182,14 @@ def _call(state: tuple, golden: bool) -> list[str]:
     return [CALLS[a], CALLS[b]]
 
 
-def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None) -> dict:
-    """Score avant chaque point, jeux joués et anomalies. `golden` : point en or ; None, ce qui colle le mieux."""
+def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None, nothing: list[float] = ()) -> dict:
+    """Score avant chaque point, jeux joués et anomalies.
+
+    `golden` : point en or ; None, ce qui colle le mieux. `nothing` : instants où l'on sait qu'il ne manque aucun point.
+    """
     if not clips:
         return {"golden": bool(golden), "points": {}, "games": [], "sets": [], "alerts": [], "now": None}
-    slots = _slots(clips, list(loose))
+    slots = _slots(clips, list(loose), nothing)
     known = any(s.serve or s.server for s in slots)
     if not known:  # sans aucun service, rien ne contredit les notes : on les compte telles quelles
         slots = [s for s in slots if s.clip]

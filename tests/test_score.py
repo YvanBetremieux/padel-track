@@ -114,3 +114,17 @@ def test_what_was_said_by_hand_wins():
     assert calls(board, [4, 5]) == ["15-30", "15-40"] and board["points"][5]["games"] == [3, 4]
     assert board["points"][5]["server"] == 4 and board["points"][0]["games"] == [0, 0]
     assert read([]) == {"golden": False, "points": {}, "games": [], "sets": [], "alerts": [], "now": None}
+
+
+def test_someone_can_say_that_nothing_is_missing():
+    clips = match(GAMES)
+    gone = clips.pop(8)
+    lost = lambda board: [a["t"] for a in board["alerts"] if a["kind"] == "oublie"]
+    service = gone.serves[0].t
+    assert lost(read(clips, gone.serves)) == [service]
+    # Service lu ou non, plus rien n'est compté à cet endroit : le compte est à expliquer ailleurs.
+    assert lost(read(clips)) == [(clips[7].end + clips[8].start) / 2]
+    for serves in (gone.serves, []):
+        board = read(clips, serves, nothing=[service])
+        assert not [t for t in lost(board) if clips[7].end <= t <= clips[8].start] and board["alerts"]
+    assert lost(read(clips, gone.serves, nothing=[clips[2].end + 1])) == [service]  # un autre endroit

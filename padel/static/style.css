@@ -149,4 +149,6 @@ details > * + * { margin-top: 10px; }
 .board .call { min-width: 30px; text-align: right; font-size: 17px; } .board .call.on { color: var(--ball); }
 .fix { margin-top: 8px; flex-wrap: nowrap; } .fix select { padding: 5px 4px; }
 .doubts summary { color: var(--warn); }
-.doubts button { display: flex; gap: 10px; width: 100%; text-align: left; align-items: baseline; }
+.doubt { display: grid; gap: 6px; }
+.doubt .where { display: flex; gap: 10px; width: 100%; text-align: left; align-items: baseline; }
+.doubt .row { gap: 5px; } .doubt .row button { flex: 1 1 auto; justify-content: center; padding: 5px 6px; font-size: 12px; white-space: nowrap; }

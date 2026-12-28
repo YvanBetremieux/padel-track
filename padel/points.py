@@ -37,7 +37,7 @@ def load(c: sqlite3.Connection, video_id: int, *statuses: str) -> list[dict]:
 def played(c: sqlite3.Connection, video_id: int, *statuses: str) -> list[dict]:
     """Points du match. Ceux de l'échauffement sont mis de côté, jamais effacés : déplacer le début les fait revenir."""
     begin = get_video(c, video_id)["match_start"]
-    return [p for p in load(c, video_id, *statuses) if p["end"] > begin]
+    return [p for p in load(c, video_id, *(statuses or ("propose", "valide", "supprime"))) if p["end"] > begin]
 
 
 def _save(c: sqlite3.Connection, video_id: int, point: dict) -> None:
@@ -246,7 +246,7 @@ def undo(c: sqlite3.Connection, video_id: int) -> int | None:
         withdraw(c, video_id)
         restored = load(c, video_id)
     c.execute("DELETE FROM undo WHERE id = ?", [last["id"]])
-    return next((p["id"] for p in restored if p not in before and p["status"] != "supprime"), None)
+    return next((p["id"] for p in restored if p not in before and p["status"] in ("propose", "valide")), None)
 
 
 def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int | None:
@@ -261,15 +261,20 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
         if any(p["start"] <= at < p["end"] for p in points):
             raise BadEdit("Il y a déjà un point ici.")
         limit = min([p["start"] for p in points if p["start"] > at] + [get_video(c, video_id)["info"]["duration"]])
-        if limit - at < 1:
+        end = min(float(body.get("end") or at + 8), limit)
+        if end - at < 1:
             raise BadEdit("Pas assez de place avant le point suivant.")
         before = [p for p in points if p["end"] <= at]
         remember(c, video_id)
         team = before[-1]["near_team"] if before else points[0]["near_team"] if points else 1
-        _save(c, video_id, {"start": at, "end": min(at + 8, limit), "manual": 1, "near_team": team})
+        _save(c, video_id, {"start": at, "end": end, "manual": 1, "near_team": team})
         new = c.execute("SELECT max(id) FROM points WHERE video_id = ?", [video_id]).fetchone()[0]
         _identify(c, video_id, keep_teams=True)
         return new
+    if action == "nothing":  # le score croyait qu'il manquait un point ici
+        remember(c, video_id)
+        _save(c, video_id, {"start": float(body["at"]), "end": float(body["at"]), "status": "rien", "manual": 1})
+        return None
     if action == "cut":
         return _cut(c, video_id, points, body)
 
@@ -506,8 +511,12 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
                                 p["status"] == "valide" or bool(p["manual"])))  # fmt: skip
     limit = points[last]["end"] if last >= 0 else 0
     loose = [serve(k, min(points, key=lambda p: abs(p["start"] - seen[k][0].start))) for k in free if seen[k][0].start < limit]
-    golden = get_video(c, video_id)["golden"]
-    board = score.read(clips[: last + 1], loose, None if golden is None else bool(golden))
+    video = get_video(c, video_id)
+    golden, nothing = video["golden"], [p["start"] for p in load(c, video_id, "rien")]
+    board = score.read(clips[: last + 1], loose, None if golden is None else bool(golden), nothing)
+    for alert in board["alerts"]:
+        if alert["kind"] == "oublie":
+            alert["span"] = _forgotten(c, video, points, [seen[k][0] for k in free], alert["t"])
     # Le prochain point à valider a déjà un score. Ensuite, on ne sait que ce qui se lit : le serveur.
     for rank, clip in enumerate(clips[last + 1 :]):
         read = clip.server or (clip.serves[-1].player if clip.serves else None)
@@ -520,6 +529,18 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
     for game in board["games"]:
         game["start"] = starts[game["clips"][0]] if game["clips"] else None
     return {**board, "auto": golden is None, "legible": bool(seen)}
+
+
+def _forgotten(c: sqlite3.Connection, video: dict, points: list[dict], free: list, t: float) -> list[float] | None:
+    """L'extrait à ajouter pour le point oublié dont le service a été lu à cet instant. None si rien n'a été lu, ou sans place."""
+    found = next((s for s in free if abs(s.start - t) < 0.1), None)
+    if found is None:
+        return None
+    before, after = around(video, get_activity(c, video["id"], get_tracks(video["id"])).sound)
+    low = max([video["match_start"], *(p["end"] for p in points if p["start"] < t)])
+    high = min([video["info"]["duration"], *(p["start"] for p in points if p["start"] > t)])
+    start, end = max(low, found.start - before), min(high, found.end + after)
+    return [round(start, 2), round(end, 2)] if end - start >= 3 else None
 
 
 def serving(points: list[dict], board: dict) -> dict[int, dict]:

@@ -96,6 +96,8 @@ export function pointsView(root, video, { refresh, go }) {
       const data = await api(`videos/${video.id}/points/${action}`, body);
       if (['flip', 'swap', 'undo', 'split', 'merge', 'add'].includes(action)) player.forget();
       accept(data);
+      if (action === 'nothing') toast(`Noté : pas de point à ${clock(body.at)}. Z pour annuler.`);
+      if (action === 'add' && body.end) toast('Extrait ajouté : vérifie sa fin, note-le, puis valide.');
       if (!follow) return;
       if (action === 'stretch') return replay(before, find(before?.id), body.edge);
       const shown = find(data.show) ?? (action === 'undo' ? find(before?.id) ?? points.find((p) => p.end > at) : null);
@@ -215,7 +217,7 @@ export function pointsView(root, video, { refresh, go }) {
     fill(summary, 
       h('h2', {}, `${valid} validés sur ${points.length}`),
       score && scoring(point, score, names, (change) => send('set', { id: point.id, ...change })),
-      score && doubts(score, names, visit),
+      score && doubts(score, names, { open: visit, add: (a) => send('add', { at: a.span[0], end: a.span[1] }), nothing: (a) => send('nothing', { at: a.t }, false) }),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
     fill(list, ...points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
       h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)),

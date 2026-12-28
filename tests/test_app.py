@@ -12,12 +12,13 @@ from fastapi.testclient import TestClient
 import padel.store as store
 import padel.detect
 from padel import points as pts
+from padel import serves
 from padel.app import app, runner
 from padel.audio import hits
 from padel.court import EXACT
 from padel.detect import downloaded
 from padel.learn import lesson
-from padel.tracks import Tracks, activity, follow, split_rallies
+from padel.tracks import Tracks, activity, follow, players_of, split_rallies
 from padel.video import content_box, inspect, read_frames
 from padel.worker import Job
 from simulate import Camera, Match, Realistic, unhurried, write
@@ -944,3 +945,57 @@ def test_export_match_and_player_clips(client, clip):
     whole = inspect(home / "match sans les pauses.mp4")
     assert whole["duration"] == pytest.approx(7, abs=0.6)
     assert whole["has_audio"] and whole["width"] == SMALL.content[2] - SMALL.content[0]
+
+
+def test_a_missing_point_is_added_or_dismissed_in_one_click(client, clip, monkeypatch):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+
+    def do(action, **body):
+        answer = client.post(f"{url}/points/{action}", json=body)
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    points = client.get(f"{url}/points").json()["points"][:5]
+    with store.db() as c:
+        c.execute("DELETE FROM points WHERE start > ?", [points[-1]["start"]])
+    # Le même joueur sert tout le jeu, en changeant de côté à chaque point.
+    read = [(serves.Point(p["start"] + 1.5, p["end"] - 3, list(players_of(p)).index(1), 2.0, 5.0), i % 2) for i, p in enumerate(points)]
+    monkeypatch.setattr(pts, "services", lambda c, v: read)
+    for p, player in zip(points, (1, 3, 1, 3, 1)):  # chaque équipe gagne à son tour
+        do("set", id=p["id"], player=player, outcome="gagnant")
+        board = do("validate", id=p["id"])
+    assert board["score"]["alerts"] == []
+    board = do("delete", id=points[2]["id"])
+    (alert,) = board["score"]["alerts"]
+    gone = points[2]
+    assert (alert["kind"], alert["id"]) == ("oublie", None) and gone["start"] < alert["t"] < gone["end"]
+    assert alert["span"] == pytest.approx([gone["start"], gone["end"]], abs=0.02)  # les mêmes marges que les autres extraits
+
+    said = do("nothing", at=alert["t"])
+    assert said["show"] is None and len(said["points"]) == 4 and said["can_undo"]
+    assert alert["t"] not in [x["t"] for x in said["score"]["alerts"]]
+    assert do("undo")["score"]["alerts"] == [alert]
+
+    added = do("add", at=alert["span"][0], end=alert["span"][1])
+    new = next(p for p in added["points"] if p["id"] == added["show"])
+    assert [new["start"], new["end"]] == alert["span"] and new["status"] == "propose" and new["manual"]
+    assert added["score"]["alerts"] == [] and len(added["points"]) == 5
+    # Ce que quelqu'un a dit reste, même quand la découpe est refaite.
+    do("undo")
+    do("nothing", at=alert["t"])
+    again = client.post(f"{url}/decoupe", json={"sensitivity": 0.5}).json()
+    assert alert["t"] not in [x["t"] for x in again["score"]["alerts"]]
+    assert client.get(url).json()["points"]["valide"] == 4
+
+
+def test_a_missing_point_without_room_cannot_be_added_blindly(client, clip, monkeypatch):
+    video_id = analysed(client, clip)
+    monkeypatch.setattr(pts, "services", lambda c, v: [])
+    with store.db() as c:
+        video, points = store.get_video(c, video_id), pts.load(c, video_id)
+        found = serves.Point(points[1]["end"] + 0.5, points[1]["end"] + 9, 0, 2.0, 5.0)
+        assert pts._forgotten(c, video, points, [], found.start) is None  # aucun service lu : on ne sait pas où
+        near = [points[0], points[1], {**points[2], "start": points[1]["end"] + 2}]
+        assert pts._forgotten(c, video, near, [found], found.start) is None
+        assert pts._forgotten(c, video, points, [found], round(found.start, 1))[0] == round(points[1]["end"], 2)
