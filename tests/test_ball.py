@@ -2,6 +2,8 @@
 
 import io
 import json
+import sys
+import time
 import zipfile
 from fractions import Fraction
 
@@ -12,7 +14,9 @@ from PIL import Image, ImageDraw, ImageFilter
 
 import padel.store as store
 from padel import ball
+from padel.app import runner
 from padel.tracks import Tracks
+from padel.worker import Job
 from test_app import analysed, client, clip, wait  # noqa: F401
 
 FPS, SIZE, GONE = 25, (640, 360), 2.4  # la balle disparaît à cet instant
@@ -112,33 +116,6 @@ def test_only_what_is_missing_is_searched(client, clip):  # noqa: F811
         assert ball.missing(c, video_id, [{"start": 6.0, "end": 11.5}], 12) == [(4.5, 12)]
 
 
-def test_trial_then_all_points(client, film, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("padel.app.TRIAL", 1)
-    video_id = client.post("/api/videos", json={"path": str(film)}).json()["id"]
-    wait(client, video_id)
-    url = f"/api/videos/{video_id}"
-    with store.db() as c:
-        for start, end in ((0.1, 0.5), (3.3, 3.9)):
-            c.execute("INSERT INTO points (video_id, start, end, status) VALUES (?, ?, ?, 'valide')", [video_id, start, end])
-    assert client.get(f"{url}/points").json()["ball"]["left"] == 2
-    assert client.get(f"{url}/balle?start=0&end=4").json() == []
-    assert client.post(f"{url}/balle", json={"trial": True, "start": 0}).status_code == 200
-    assert client.post(f"{url}/balle", json={}).status_code == 409
-    wait(client, video_id)
-    after = client.get(f"{url}/points").json()["ball"]
-    job = client.get(url).json()["jobs"][0]
-    assert after["left"] == 1 and job["result"]["points"] == 1 and job["result"]["vitesse"] > 0
-    path = client.get(f"{url}/balle?start=0&end=1.5").json()
-    assert len(path) > 25 and all(np.hypot(x - where(t)[0], y - where(t)[1]) < 8 for t, x, y, _ in path)
-    assert client.get(f"{url}/rythme").json()["ball"][0][0] < 0.3
-    client.post(f"{url}/balle", json={})
-    wait(client, video_id)
-    assert client.get(f"{url}/points").json()["ball"] == {"left": 0, "seconds": 0, "between": 0}  # rien d'analysé
-    jobs = [j for j in client.get(url).json()["jobs"] if j["kind"] == "balle"]
-    assert len(jobs) == 1 and jobs[0]["result"]["points"] == 1
-    json.dumps(jobs)
-
-
 def test_what_lies_between_points_is_cut_in_pieces(client, clip):  # noqa: F811
     video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
     with store.db() as c:
@@ -151,22 +128,101 @@ def test_what_lies_between_points_is_cut_in_pieces(client, clip):  # noqa: F811
         assert ball.between(c, video_id, 10, 80) == []
 
 
-def test_the_ball_is_followed_between_points_too(client, film):  # noqa: F811
+def match(client, film) -> str:  # noqa: F811
+    """La petite vidéo, « analysée » de 0,4 à 3,5 s, avec deux points."""
     video_id = client.post("/api/videos", json={"path": str(film)}).json()["id"]
     wait(client, video_id)
-    url, t = f"/api/videos/{video_id}", np.arange(0.4, 3.6, 0.16)
+    t = np.arange(0.4, 3.6, 0.16)
     empty = [np.full((len(t), 4, *shape), np.nan, "f4") for shape in ((4,), (2,), (3,), ())]
     Tracks(t, *empty).save(store.folder(video_id) / "tracks.npz")
     with store.db() as c:
-        c.execute("INSERT INTO points (video_id, start, end, status) VALUES (?, 2.8, 3.2, 'valide')", [video_id])
+        for start, end in ((0.5, 0.9), (2.8, 3.2)):
+            c.execute("INSERT INTO points (video_id, start, end, status) VALUES (?, ?, ?, 'valide')", [video_id, start, end])
+    return f"/api/videos/{video_id}"
+
+
+def jobs_of(client, url: str) -> list[dict]:  # noqa: F811
+    return [j for j in client.get(url).json()["jobs"] if j["kind"] == "balle"]
+
+
+def test_the_ball_is_followed_in_points_and_between(client, film):  # noqa: F811
+    url = match(client, film)
     todo = client.get(f"{url}/points").json()["ball"]
-    assert todo["left"] == 1 and todo["between"] == pytest.approx(3.0, abs=0.05)
-    client.post(f"{url}/balle", json={"between": True})
+    assert todo["left"] == 2 and todo["seconds"] > 3 and client.get(f"{url}/balle?start=0&end=4").json() == []
+    assert client.post(f"{url}/balle").status_code == client.post(f"{url}/balle").status_code == 200
+    assert len(jobs_of(client, url)) == 1  # une seule à la fois
+    wait(client, url.split("/")[-1])
+    assert client.get(f"{url}/points").json()["ball"] == {"left": 0, "seconds": 0}
+    (job,) = jobs_of(client, url)
+    assert job["result"]["points"] == 2 and job["result"]["vitesse"] > 0
+    path = client.get(f"{url}/balle?start=0&end=2.2").json()
+    assert len(path) > 35 and all(np.hypot(x - where(t)[0], y - where(t)[1]) < 8 for t, x, y, _ in path)
+    assert client.get(f"{url}/rythme").json()["ball"][0][0] < 0.6
+    assert client.post(f"{url}/balle").status_code == 200 and len(jobs_of(client, url)) == 1  # plus rien à faire
+    json.dumps(jobs_of(client, url))
+
+
+def test_the_ball_starts_by_itself_after_an_analysis(client, film, monkeypatch):  # noqa: F811
+    url = match(client, film)
+    video_id, run = int(url.split("/")[-1]), runner._run
+
+    def analysed_at_once(job_id: int) -> None:  # l'analyse est déjà faite : seul compte ce qui la suit
+        with store.db() as c:
+            kind = c.execute("SELECT kind FROM jobs WHERE id = ?", [job_id]).fetchone()["kind"]
+            c.execute("UPDATE jobs SET status = 'fini', result = '{}' WHERE id = ? AND kind = 'analyse'", [job_id])
+        monkeypatch.setattr("padel.app.sys.executable", "/usr/bin/true" if kind == "analyse" else python)
+        run(job_id)
+
+    def analyse() -> None:
+        with store.db() as c:
+            store.add_job(c, video_id, "analyse")
+        runner.wake.set()
+
+    python = sys.executable
+    monkeypatch.setattr("padel.app.keep_ahead", lambda c, video_id: None)
+    monkeypatch.setattr(runner, "_run", analysed_at_once)
+    analyse()
+    for _ in range(300):
+        if (found := jobs_of(client, url)) and found[0]["status"] != "attente":
+            break
+        time.sleep(0.02)
+    assert found
+    # Abandonnée, elle ne repart plus toute seule, mais un clic la relance.
+    client.post(f"/api/taches/{found[0]['id']}/pause", json={})
+    client.post(f"/api/taches/{found[0]['id']}/oublier", json={})
+    analyse()
     wait(client, video_id)
-    assert client.get(f"{url}/points").json()["ball"] == {"left": 0, "seconds": 0, "between": 0}
-    assert client.get(url).json()["jobs"][0]["result"]["points"] == 1
-    path = client.get(f"{url}/balle?start=0&end=1.2").json()
-    assert path[0][0] < 0.6 and all(np.hypot(x - where(t)[0], y - where(t)[1]) < 8 for t, x, y, _ in path)
+    assert not jobs_of(client, url) and client.get(f"{url}/points").json()["ball"]["left"]
+    client.post(f"{url}/balle")
+    wait(client, video_id)
+    assert client.get(f"{url}/points").json()["ball"]["left"] == 0 and client.get(url).json()["ball"] == 1
+
+
+def test_the_ball_lets_everything_else_go_first(client, film, monkeypatch):  # noqa: F811
+    url = match(client, film)
+    video_id, order = int(url.split("/")[-1]), []
+    runner.stop()
+    with store.db() as c:
+        ball_id = store.add_job(c, video_id, "balle")
+        other = store.add_job(c, video_id, "import")
+        c.execute("UPDATE jobs SET status = 'en cours' WHERE id = ?", [ball_id])
+
+    def state(job_id: int) -> str:
+        with store.db() as c:
+            return c.execute("SELECT status FROM jobs WHERE id = ?", [job_id]).fetchone()[0]
+
+    Job(ball_id).run()
+    assert state(ball_id) == state(other) == "attente" and client.get(f"{url}/points").json()["ball"]["left"] == 2
+
+    def quick(job_id: int) -> None:
+        order.append(job_id)
+        with store.db() as c:
+            c.execute("UPDATE jobs SET status = 'fini' WHERE id = ?", [job_id])
+
+    monkeypatch.setattr(runner, "_run", quick)
+    runner.start()
+    wait(client, video_id)
+    assert order == [other, ball_id]
 
 
 def test_the_ball_follows_into_the_measures_and_a_new_try(client, clip):  # noqa: F811

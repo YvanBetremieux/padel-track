@@ -55,6 +55,9 @@ class Job:
             raise FileNotFoundError(f"Le fichier vidéo a été déplacé ou supprimé : {self.source}")
         result = {"import": self.prepare, "analyse": self.analyse, "balle": self.ball, "export": self.export}[self.kind]()
         with db() as c:
+            if result is None:  # elle laisse passer une autre tâche, et reprendra après
+                c.execute("UPDATE jobs SET status = 'attente', message = '' WHERE id = ? AND status = 'en cours'", [self.id])
+                return
             c.execute(
                 "UPDATE jobs SET status = 'fini', progress = 1, message = '', result = ? WHERE id = ?",
                 [json.dumps(result), self.id],
@@ -341,42 +344,37 @@ class Job:
             c.execute("DELETE FROM frames WHERE video_id = ? AND (t < ? OR t > ?)", [self.video["id"], low, high])
         return round(low, 2), round(high, 2)
 
-    def ball(self) -> dict:
-        """Suit la balle dans les points où ce n'est pas encore fait, un par un, puis entre eux si `partout`.
+    def ball(self) -> dict | None:
+        """Suit la balle là où ce n'est pas encore fait : dans les points, puis entre eux.
 
-        Un essai s'arrête après `secondes` de vidéo.
+        C'est long et personne ne l'attend : dès qu'une autre tâche se présente, elle lui laisse la place et rend None.
         """
         from padel import ball
 
-        p, video_id, length = self.params, self.video["id"], self.video["info"]["duration"]
+        p, video_id = self.params, self.video["id"]
         self.tell(self.progress, "Chargement du modèle", force=True)
         eye, spent = None, p.setdefault("temps", 0.0)
         done, count = p.setdefault("fait", 0.0), p.setdefault("points", 0)
         while True:
             with db() as c:  # à chaque fois : les points ont pu changer entre-temps
-                todo = ball.missing(c, video_id, pts.played(c, video_id, "propose", "valide"), length)
-                in_points = bool(todo)
-                if not todo and p.get("partout") and (span := pts.seen(c, video_id)):
-                    todo = ball.between(c, video_id, *span)
-            if p.get("secondes"):  # l'essai commence au point que l'on regarde
-                todo = [s for s in todo if s[1] > p["debut"]] or todo
-            if not todo or (p.get("secondes") and done >= p["secondes"]):
+                if c.execute("SELECT 1 FROM jobs WHERE status = 'attente' AND kind != 'balle'").fetchone():
+                    return None
+                points = pts.played(c, video_id, "propose", "valide")
+                spans, rest = ball.todo(c, self.video, points, pts.seen(c, video_id))
+            if not spans and not rest:
                 break
-            left = sum(b - a for a, b in todo)
-            if p.get("secondes"):
-                left = max(todo[0][1] - todo[0][0], min(left, p["secondes"] - done))
+            left = ball.length(spans, rest)
             eye = eye or ball.Ball(tuple(self.video["content"]))
-            began, (start, end) = time.monotonic(), todo[0]
+            began, (start, end) = time.monotonic(), (spans or rest)[0]
 
             def on_time(t: float) -> None:
                 read, taken = done + t - start, spent + time.monotonic() - began
-                text = f"{count} point{'s' if count > 1 else ''} fait{'s' if count > 1 else ''}" if count else "Recherche de la balle"
-                text = text if in_points else "Balle entre les points"
-                rest = f", encore {duration((done + left - read) * taken / read)}" if read > 5 else ""
-                self.tell(read / (done + left), text + rest)
+                text = f"{count} point{'s' if count > 1 else ''} fait{'s' if count > 1 else ''}" if spans and count else "Recherche de la balle"
+                wait = f", encore {duration((done + left - read) * taken / read)}" if read > 5 else ""
+                self.tell(read / (done + left), text + wait)
 
             path = eye.follow(self.source, start, end, on_time)
-            spent, done, count = spent + time.monotonic() - began, done + end - start, count + in_points
+            spent, done, count = spent + time.monotonic() - began, done + end - start, count + bool(spans)
             p |= {"temps": round(spent, 2), "fait": round(done, 2), "points": count}
             with db(alone=True) as c:
                 ball.keep(c, video_id, start, end, path)

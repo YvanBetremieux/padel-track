@@ -321,6 +321,16 @@ def between(c: sqlite3.Connection, video_id: int, start: float, end: float) -> l
     return out
 
 
+def todo(c: sqlite3.Connection, video: dict, points: list[dict], span: tuple[float, float] | None) -> tuple[list, list]:
+    """Passages à lire : ceux des points, puis tout le reste de la partie analysée, pauses comprises."""
+    return missing(c, video["id"], points, video["info"]["duration"]), between(c, video["id"], *span) if span else []
+
+
+def length(spans: list[tuple[float, float]], rest: list[tuple[float, float]]) -> float:
+    """Secondes de vidéo qui restent à lire. Les points sont aussi dans le reste, sauf hors de la partie analysée."""
+    return max(sum(b - a for a, b in spans), sum(b - a for a, b in rest))
+
+
 def keep(c: sqlite3.Connection, video_id: int, start: float, end: float, path: list[tuple]) -> None:
     """Enregistre un passage. Ce qu'on en savait déjà est remplacé."""
     old = c.execute("SELECT * FROM balls WHERE video_id = ? AND end > ? AND start < ?", [video_id, start, end]).fetchall()

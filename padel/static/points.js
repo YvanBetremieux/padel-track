@@ -40,7 +40,7 @@ export function pointsView(root, video, { refresh, go }) {
     fill(around, pick('before', 'Avant l’engagement'), pick('after', 'Après le point'),
       h('p', { class: 'muted small' }, margins.sound ? 'Le son des frappes aide à trouver le début et la fin.' : 'Pas de son exploitable : la fin des points est moins sûre. Augmente la marge si des points sont coupés.'));
   }
-  const tracking = ballPanel(video, { from: () => find(current)?.start ?? player.time, refresh });
+  const tracking = ballPanel(video, { refresh });
   const lessons = h('div', { class: 'panel stack' });
   const following = h('div', { class: 'panel' });
   function drawFollowing() {
@@ -291,7 +291,7 @@ export function pointsView(root, video, { refresh, go }) {
   start();
   return {
     update: (_, finished) => {
-      if (changed()) drawFollowing();
+      if (changed()) { drawFollowing(); tracking.draw(ball, points.length); }
       follow();
       stale ||= finished.includes('analyse') || video.points.propose + video.points.valide !== points.length;
       if (stale) arrive();

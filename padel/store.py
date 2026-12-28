@@ -132,6 +132,7 @@ def setup() -> bool:
             ("points", "server", "INTEGER"),
             ("points", "score", "TEXT"),
             ("videos", "golden", "INTEGER"),
+            ("videos", "ball", "INTEGER NOT NULL DEFAULT 1"),
         ]:
             if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")

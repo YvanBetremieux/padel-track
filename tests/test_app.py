@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import time
 import zipfile
 
@@ -786,7 +787,9 @@ def test_measures_hold_the_match_and_nothing_personal(client, clip):
     client.post(f"{url}/noms", json={"players": ["Zoé", "Yann", "Xavier", "Wanda"]})
     first = client.get(f"{url}/points").json()["points"][0]
     client.post(f"{url}/points/validate", json={"id": first["id"]})
-    bundle = zipfile.ZipFile(io.BytesIO(client.get("/api/mesures.zip").content))
+    answer = client.get("/api/mesures.zip")
+    assert re.search(r'filename="mesures-padel-\d{4}-\d\d-\d\d-\d\dh\d\d\.zip"', answer.headers["content-disposition"])
+    bundle = zipfile.ZipFile(io.BytesIO(answer.content))
     assert set(bundle.namelist()) == {f"match-{video_id}/tracks.npz", f"match-{video_id}/match.json"}
     text = bundle.read(f"match-{video_id}/match.json").decode()
     assert not any(word in text for word in ("Zo", "Wanda", "Match d", "mp4", "/"))

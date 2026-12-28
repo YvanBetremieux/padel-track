@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -69,7 +70,8 @@ class Runner:
     def _loop(self) -> None:
         while not self.stopping:
             with db() as c:
-                row = c.execute("SELECT id FROM jobs WHERE status = 'attente' ORDER BY id LIMIT 1").fetchone()
+                # La balle passe après tout le reste : c'est long, et personne ne l'attend.
+                row = c.execute("SELECT id FROM jobs WHERE status = 'attente' ORDER BY kind = 'balle', id LIMIT 1").fetchone()
                 if row:
                     c.execute("UPDATE jobs SET status = 'en cours' WHERE id = ?", [row["id"]])
             if row is None:
@@ -95,7 +97,10 @@ class Runner:
         self.job_id = None
         if not code:
             with db(alone=True) as c:
-                keep_ahead(c, c.execute("SELECT video_id FROM jobs WHERE id = ?", [job_id]).fetchone()[0])
+                job = c.execute("SELECT video_id, kind FROM jobs WHERE id = ?", [job_id]).fetchone()
+                keep_ahead(c, job["video_id"])
+                if job["kind"] == "analyse":
+                    then_the_ball(c, job["video_id"])
         if code and not self.stopping:
             error = next((x for x in reversed(lines) if x), f"arrêt inattendu ({code})")
             with db() as c:
@@ -139,6 +144,10 @@ async def lifespan(_: FastAPI):
             for row in c.execute("SELECT id FROM videos").fetchall():
                 if pts.get_tracks(row["id"]) is not None:
                     pts.segment(c, row["id"], 0)  # le curseur compensait les défauts de l'ancienne : au milieu
+    with db(alone=True) as c:  # ce qui avait été commencé avant que la balle se suive toute seule, sans refaire les copies
+        begun = "SELECT id FROM videos WHERE copy_of IS NULL AND id IN (SELECT video_id FROM balls)"
+        for row in c.execute(begun).fetchall():
+            then_the_ball(c, row["id"])
     runner.start()
     yield
     runner.stop()
@@ -385,6 +394,7 @@ def set_match_start(video_id: int, body: MatchStart):
         c.execute("UPDATE videos SET match_start = ? WHERE id = ?", [round(body.t, 2), video_id])
         if pts.get_tracks(video_id) is not None:
             pts.segment(c, video_id, video["sensitivity"])
+            then_the_ball(c, video_id)
         return describe(c, video_id)
 
 
@@ -514,6 +524,8 @@ def control(job_id: int, action: str):
                 c.execute("UPDATE videos SET ahead = 0 WHERE id = ?", [row["video_id"]])  # sinon elle repartirait
                 forget(c, row["video_id"])
             else:
+                if row and row["kind"] == "balle":
+                    c.execute("UPDATE videos SET ball = 0 WHERE id = ?", [row["video_id"]])  # elle non plus
                 c.execute("DELETE FROM jobs WHERE id = ? AND status IN ('pause', 'erreur')", [job_id])
     else:
         raise HTTPException(404)
@@ -543,29 +555,27 @@ def positions(video_id: int, start: float, end: float):
     return out
 
 
-class Follow(BaseModel):
-    start: float = Field(0, ge=0)
-    trial: bool = False  # environ 1 minute de vidéo, à partir de `start`
-    between: bool = False  # les points, puis tout le reste de la partie analysée
-
-
-TRIAL = 60
+def then_the_ball(c, video_id: int) -> None:
+    """Dès qu'une partie du match est analysée, la balle y est suivie toute seule, sauf si quelqu'un l'a abandonnée."""
+    video = find(c, video_id)
+    if not video["ball"] or c.execute(
+        "SELECT 1 FROM jobs WHERE video_id = ? AND kind = 'balle' AND status != 'fini'", [video_id]
+    ).fetchone():
+        return
+    if any(ball.todo(c, video, pts.played(c, video_id, "propose", "valide"), pts.seen(c, video_id))):
+        c.execute("DELETE FROM jobs WHERE video_id = ? AND kind = 'balle'", [video_id])  # seule la dernière sert
+        add_job(c, video_id, "balle")
+        runner.wake.set()
 
 
 @app.post("/api/videos/{video_id}/balle")
-def follow_ball(video_id: int, body: Follow):
-    """Cherche la balle dans les points qui ne l'ont pas encore, et entre eux si on le demande."""
+def follow_ball(video_id: int):
+    """Cherche la balle partout où ce n'est pas encore fait."""
     with db(alone=True) as c:
         find(c, video_id)
-        if c.execute(
-            "SELECT 1 FROM jobs WHERE video_id = ? AND kind = 'balle' AND status IN ('attente', 'en cours')", [video_id]
-        ).fetchone():
-            raise HTTPException(409, "La balle est déjà en train d'être suivie.")
-        c.execute("DELETE FROM jobs WHERE video_id = ? AND kind = 'balle'", [video_id])  # seul le dernier sert
-        add_job(c, video_id, "balle", {"debut": body.start, "secondes": TRIAL if body.trial else None, "partout": body.between})
-        result = describe(c, video_id)
-    runner.wake.set()
-    return result
+        c.execute("UPDATE videos SET ball = 1 WHERE id = ?", [video_id])
+        then_the_ball(c, video_id)
+        return describe(c, video_id)
 
 
 @app.get("/api/videos/{video_id}/balle")
@@ -603,16 +613,10 @@ def review(c, video_id: int) -> dict:
     teacher.look(c, sound)
     known = pts.learned(c, sound)
     points = pts.played(c, video_id, "propose", "valide")
-    left = ball.missing(c, video_id, points, video["info"]["duration"])
-    span = pts.seen(c, video_id)
-    rest = ball.between(c, video_id, *span) if span else []
+    spans, rest = ball.todo(c, video, points, pts.seen(c, video_id))
     return {
         "points": points,
-        "ball": {
-            "left": len(left),
-            "seconds": round(sum(b - a for a, b in left), 1),
-            "between": round(sum(b - a for a, b in rest), 1),  # pas encore regardé, points et pauses compris
-        },
+        "ball": {"left": len(spans), "seconds": round(ball.length(spans, rest), 1)},  # points, et vidéo, à lire
         "aside": pts.aside(c, video_id),
         "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
         "quality": pts.quality(c, video_id),
@@ -786,7 +790,8 @@ def points_csv(video_id: int):
 
 @app.get("/api/mesures.zip")
 def measures():
-    headers = {"Content-Disposition": 'attachment; filename="mesures-padel.zip"'}
+    name = f"mesures-padel-{datetime.now():%Y-%m-%d-%Hh%M}.zip"  # daté : d'un envoi à l'autre, on ne les confond pas
+    headers = {"Content-Disposition": f'attachment; filename="{name}"'}
     return Response(pack(), media_type="application/zip", headers=headers)
 
 
