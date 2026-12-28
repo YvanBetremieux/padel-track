@@ -2,12 +2,12 @@
 import { api, attempt, clock, fill, h, nextPoints, number, toast } from './base.js';
 import { ballPanel } from './ball.js';
 import { clipBar, controls, matchLine, matchStart, Player } from './player.js';
-import { called, doubts, gameTitle, scoring } from './score.js';
-import { forcers, pressed, tag, verdict, verdictKey } from './verdict.js';
+import { called, doubts, gameTitle, questions, scoring } from './score.js';
+import { forcers, pressed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
 
 export function pointsView(root, video, { refresh, go }) {
   const player = new Player(video);
-  let points = [], quality = null, score = null, canUndo = false, ball = null, sensitivity = 0, margins = null, learning = null, rhythm = null, aside = null, current = null, busy = false;
+  let points = [], quality = null, score = null, canUndo = false, ball = null, winners = null, sensitivity = 0, margins = null, learning = null, rhythm = null, aside = null, current = null, busy = false;
 
   const list = h('div', { class: 'panel list' });
   const panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' });
@@ -79,7 +79,33 @@ export function pointsView(root, video, { refresh, go }) {
     if (l.busy) waiting = setTimeout(attempt(async () => { const data = await api(`videos/${video.id}/points`); if (!busy) accept(data); }), 1500);
   }
   const find = (id) => points.find((p) => p.id === id);
-  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning, aside } = data); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length); draw(); };
+  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning, aside, winners } = data); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length, winners); draw(); };
+
+  /** Les questions en cours : points passés, et combien ont eu leur réponse. */
+  let asking = null;
+  const asked = () => [...score.ask.games, ...(asking?.games ? [] : score.ask.points)].filter((id) => !asking?.skipped.has(id));
+  /** Passe à la question suivante, à la fin du point : c'est là que tout se joue. */
+  function ask() {
+    const next = find(asked()[0]);
+    if (!next) {
+      const done = asking?.answered;
+      asking = null;
+      if (done) toast(score.ask.games.length ? 'C’est noté.' : 'C’est noté. Tous les jeux ont leur gagnant.');
+      return draw();
+    }
+    open(next);
+    player.seek(Math.max(next.start, next.end - 6));
+  }
+  const startAsking = () => { asking = { skipped: new Set(), answered: 0, games: score.ask.games.length > 0 }; ask(); };
+  function question(point) {
+    const left = asked().length, game = score.games.findIndex((g) => g.clips.at(-1) === point.id);
+    return h('div', { class: 'asking stack', style: { gap: '8px' } },
+      h('b', {}, asking.games && game >= 0 ? `Qui gagne ce point ? C’est le dernier du jeu ${game + 1}.` : 'Qui gagne ce point ?'),
+      winning(point, video.players, { choose, now: score.points[point.id] }),
+      h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, `Encore ${left} question${left > 1 ? 's' : ''}. Z pour revenir sur une réponse.`),
+        h('button', { onclick: () => { asking.skipped.add(current); ask(); } }, 'Je ne sais pas'),
+        h('button', { onclick: () => { asking = null; draw(); } }, 'Arrêter')));
+  }
 
   function open(point, play = true) {
     current = point?.id ?? null;
@@ -135,7 +161,13 @@ export function pointsView(root, video, { refresh, go }) {
     if (!p) return;
     const body = { id: p.id, [key]: p[key] === value ? null : value };
     if (body.outcome === 'double_faute' && !p.player && now?.server && now.sure_server) body.player = now.server; // c'est lui qui la commet
-    send('set', body);
+    if (key === 'winner' && winner(p) === value) { if (p.player && p.outcome) return; body.winner = null; }
+    const waiting = asking && asked().includes(p.id);
+    send('set', body).then(() => {
+      if (!waiting || !asking || current !== p.id || winner(find(p.id)) === null) return;
+      asking.answered += 1;
+      ask();
+    });
   };
   /** Va là où le score cloche : dans l'extrait, ou à l'instant où il manque un point. */
   const visit = (a) => { if (a.id && find(a.id)) return open(find(a.id)); open(null); player.seek(Math.max(0, a.t - 3)); player.play(); };
@@ -221,6 +253,7 @@ export function pointsView(root, video, { refresh, go }) {
         h('p', { class: 'warn' }, `${aside.count > 1 ? `${aside.count} points validés ne comptent plus` : '1 point validé ne compte plus'} : le début du match est réglé à ${clock(video.match_start)}.`),
         h('div', {}, h('button', { onclick: () => begin.save(aside.back) }, aside.count > 1 ? 'Les reprendre' : 'Le reprendre'))),
       score && scoring(point, score, names, (change) => send('set', { id: point.id, ...change })),
+      score && !asking && questions(score, { ask: startAsking, main: !points.some((p) => p.status === 'propose') }),
       score && doubts(score, names, { open: visit, add: (a) => send('add', { at: a.span[0], end: a.span[1] }), nothing: (a) => send('nothing', { at: a.t }, false) }),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
     fill(list, ...points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
@@ -233,13 +266,16 @@ export function pointsView(root, video, { refresh, go }) {
       h('span', { class: 'muted' }, point ? `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s` : 'Appuie sur A pour ajouter un point ici.'));
     title.style.marginBottom = '10px';
     clip.show(point, rhythm);
-    edges.hidden = !point;
+    const answering = asking && point;
+    edges.hidden = !point || answering;
+    begin.el.hidden = !!answering;
 
     const none = !point;
     panel.style.marginTop = '10px';
+    if (answering) return fill(panel, question(point));
     fill(panel, 
       h('div', { class: 'stack', style: { gap: '8px' } },
-        verdict(point, names, { choose, fault }),
+        verdict(point, names, { choose, fault, now: score?.points[point?.id] }),
         h('div', { class: 'row' },
           h('button', { class: 'main', disabled: none, onclick: validate }, point?.status === 'valide' ? 'Validé, point suivant' : 'Valider et passer au suivant', h('kbd', {}, 'Entrée')),
           tool('Supprimer', '⌫', on('delete'), none), tool('Annuler', 'Z', () => send('undo'), !canUndo))),
@@ -280,10 +316,11 @@ export function pointsView(root, video, { refresh, go }) {
     shown = now;
     if (first) return;
     const [data, pace] = await Promise.all([api(`videos/${video.id}/points`), api(`videos/${video.id}/rythme`)]);
-    ({ ball } = data);
+    ({ ball, winners, score } = data);
     rhythm = pace;
     player.balls.clear();
-    tracking.draw(ball, points.length);
+    tracking.draw(ball, points.length, winners);
+    draw();
     clip.show(find(current), rhythm);
   });
   follow();
@@ -291,7 +328,7 @@ export function pointsView(root, video, { refresh, go }) {
   start();
   return {
     update: (_, finished) => {
-      if (changed()) { drawFollowing(); tracking.draw(ball, points.length); }
+      if (changed()) { drawFollowing(); tracking.draw(ball, points.length, winners); }
       follow();
       stale ||= finished.includes('analyse') || video.points.propose + video.points.valide !== points.length;
       if (stale) arrive();

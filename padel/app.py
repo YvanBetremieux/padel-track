@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field, model_validator
 
-from padel import ball
+from padel import ball, flight
 from padel import points as pts
 from padel.court import EXACT, LANDMARKS, MIN_POINTS, fit, suspect
 from padel.learn import MINIMUM
@@ -273,13 +273,13 @@ def start_over(video_id: int):
         names = {r["name"] for r in c.execute("SELECT name FROM videos")}
         plain = re.sub(r" \(essai \d+\)$", "", video["name"])
         name = next(n for k in itertools.count(2) if (n := f"{plain} (essai {k})") not in names)
-        kept = "path, info, content, calibration, players, match_start, margin_before, margin_after, frames_by, golden"
+        kept = "path, info, content, calibration, players, match_start, margin_before, margin_after, frames_by, golden, camera"
         copy = c.execute(
             f"INSERT INTO videos (name, copy_of, {kept}) SELECT ?, coalesce(copy_of, id), {kept} FROM videos WHERE id = ?",
             [name, video_id],
         ).lastrowid
         c.execute("INSERT INTO frames SELECT ?, t, people FROM frames WHERE video_id = ?", [copy, video_id])
-        c.execute("INSERT INTO balls SELECT ?, start, end, path FROM balls WHERE video_id = ?", [copy, video_id])
+        c.execute("INSERT INTO balls SELECT ?, start, end, path, flights FROM balls WHERE video_id = ?", [copy, video_id])
         for file in ("tracks.npz", "hits.npy"):
             if (home / file).exists():
                 shutil.copyfile(home / file, folder(copy) / file)
@@ -562,7 +562,8 @@ def then_the_ball(c, video_id: int) -> None:
         "SELECT 1 FROM jobs WHERE video_id = ? AND kind = 'balle' AND status != 'fini'", [video_id]
     ).fetchone():
         return
-    if any(ball.todo(c, video, pts.played(c, video_id, "propose", "valide"), pts.seen(c, video_id))):
+    follow = any(ball.todo(c, video, pts.played(c, video_id, "propose", "valide"), pts.seen(c, video_id)))
+    if follow or (pts.get_tracks(video_id) is not None and flight.waiting(c, video_id)):
         c.execute("DELETE FROM jobs WHERE video_id = ? AND kind = 'balle'", [video_id])  # seule la dernière sert
         add_job(c, video_id, "balle")
         runner.wake.set()
@@ -621,6 +622,7 @@ def review(c, video_id: int) -> dict:
         "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
         "quality": pts.quality(c, video_id),
         "score": pts.scoreboard(c, video_id),
+        "winners": [sum(n) for n in zip(*pts.reliable(c).values())],  # d'après la balle seule : justes, faux
         "sensitivity": video["sensitivity"],
         "margins": {"before": before, "after": after, "sound": sound},
         "learning": {
@@ -669,6 +671,7 @@ class Edit(BaseModel):
     end: float | None = None
     player: int | None = None
     outcome: str | None = None
+    winner: int | None = None
     forced_by: int | None = None
     first_fault: bool | None = None
     server: int | None = None
@@ -772,7 +775,7 @@ def points_csv(video_id: int):
     out = io.StringIO()
     # Point-virgule et BOM : s'ouvre directement dans Numbers et Excel en français.
     sheet = csv.writer(out, delimiter=";")
-    sheet.writerow(["numero", "debut_s", "fin_s", "duree_s", "joueur", "issue", "provoquee_par", "premiere_balle_ratee", "serveur", "jeux_avant", "score_avant"])
+    sheet.writerow(["numero", "debut_s", "fin_s", "duree_s", "joueur", "issue", "provoquee_par", "premiere_balle_ratee", "serveur", "jeux_avant", "score_avant", "gagne_par"])
     with db() as c:
         names, board = find(c, video_id)["players"], pts.scoreboard(c, video_id)["points"]
         for i, p in enumerate(pts.played(c, video_id, "valide"), 1):
@@ -783,7 +786,7 @@ def points_csv(video_id: int):
             # Une espace : sinon un tableur prend « 3-2 » pour une date.
             games, call = (" - ".join(map(str, x)) for x in (now["games"], now["call"]))
             sheet.writerow([i, *times, name, pts.OUTCOMES.get(p["outcome"], ""), forced_by, "oui" if pts.second_ball(p) else "",
-                            server, games if now["sure_games"] else "", call if now["sure"] else ""])  # fmt: skip
+                            server, games if now["sure_games"] else "", call if now["sure"] else "", "" if (won := pts.winner(p)) is None else " et ".join(names[2 * won : 2 * won + 2])])  # fmt: skip
     headers = {"Content-Disposition": f'attachment; filename="points-{video_id}.csv"'}
     return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
 

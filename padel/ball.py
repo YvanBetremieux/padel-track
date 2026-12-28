@@ -340,4 +340,4 @@ def keep(c: sqlite3.Connection, video_id: int, start: float, end: float, path: l
             if b - a > 0.1:
                 rows.append((a, b, [p for p in json.loads(r["path"]) if a <= p[0] < b]))
         c.execute("DELETE FROM balls WHERE video_id = ? AND start = ?", [video_id, r["start"]])
-    c.executemany("INSERT INTO balls VALUES (?, ?, ?, ?)", [(video_id, a, b, json.dumps(p)) for a, b, p in rows])
+    c.executemany("INSERT INTO balls (video_id, start, end, path) VALUES (?, ?, ?, ?)", [(video_id, a, b, json.dumps(p)) for a, b, p in rows])

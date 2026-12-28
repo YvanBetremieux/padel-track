@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS videos (
     ahead INTEGER NOT NULL DEFAULT 0,        -- points à garder d'avance pendant qu'on valide ; 0 : rien d'automatique
     by_hand INTEGER NOT NULL DEFAULT 0,      -- découpé à la main : le logiciel n'ajoute plus de points
     copy_of INTEGER REFERENCES videos ON DELETE SET NULL,  -- match recommencé à part : l'original
+    ball INTEGER NOT NULL DEFAULT 1,         -- suivre la balle toute seule après chaque analyse
+    camera TEXT,                             -- où est la caméra, retrouvée d'après les joueurs (voir flight.py)
     golden INTEGER,                          -- 1 : point en or, 0 : avantages ; NULL : d'après les points
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -47,6 +49,7 @@ CREATE TABLE IF NOT EXISTS frames (
 CREATE TABLE IF NOT EXISTS balls (           -- passages où la balle a été cherchée, sans chevauchement
     video_id INTEGER NOT NULL REFERENCES videos ON DELETE CASCADE, start REAL NOT NULL, end REAL NOT NULL,
     path TEXT NOT NULL,                      -- [instant, x, y, 1 : vue ou 0 : devinée entre deux images]
+    flights TEXT,                            -- vols en 3D (voir flight.py) ; NULL : pas encore calculés
     PRIMARY KEY (video_id, start)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS learned (sound INTEGER PRIMARY KEY, report TEXT NOT NULL);
@@ -58,6 +61,7 @@ CREATE TABLE IF NOT EXISTS points (
     start REAL NOT NULL, end REAL NOT NULL,
     status TEXT NOT NULL DEFAULT 'propose',  -- propose, valide, supprime ; rien : pas de point à cet instant, quelqu'un l'a dit
     manual INTEGER NOT NULL DEFAULT 0,
+    winner INTEGER,                          -- équipe qui gagne, 0 ou 1, quand on n'a dit que ça
     player INTEGER, outcome TEXT,            -- gagnant, directe, provoquee, double_faute ; une faute est au joueur qui la commet
     forced_by INTEGER,                       -- adversaire qui a provoqué la faute, si on l'a dit
     first_fault INTEGER NOT NULL DEFAULT 0,  -- première balle de service ratée
@@ -133,6 +137,9 @@ def setup() -> bool:
             ("points", "score", "TEXT"),
             ("videos", "golden", "INTEGER"),
             ("videos", "ball", "INTEGER NOT NULL DEFAULT 1"),
+            ("videos", "camera", "TEXT"),
+            ("balls", "flights", "TEXT"),
+            ("points", "winner", "INTEGER"),
         ]:
             if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")

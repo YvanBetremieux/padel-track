@@ -168,6 +168,49 @@ def test_review_edit_undo_and_stats(client, clip):
     assert all(b[0] >= a[1] - 2 for a, b in zip(spans, spans[1:]))
 
 
+def test_the_winner_can_be_told_in_one_click(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    ids = [p["id"] for p in client.get(f"{url}/points").json()["points"]]
+
+    def put(**body):
+        answer = client.post(f"{url}/points/set", json={"id": ids[0], **body})
+        assert answer.status_code == 200, answer.text
+        point = answer.json()["points"][0]
+        return point["winner"], point["player"], point["outcome"]
+
+    assert put(winner=1) == (1, None, None)
+    assert client.post(f"{url}/points/set", json={"id": ids[0], "winner": 2}).status_code == 400
+    assert put(player=1) == (1, 1, None)
+    assert put(outcome="gagnant") == (0, 1, "gagnant")  # l'issue dit le contraire : c'est elle qui vient d'être notée
+    assert put(winner=1) == (1, None, None)  # et là, c'est le gagnant
+    client.post(f"{url}/points/validate", json={"id": ids[0]})
+    stats = client.get(f"{url}/stats").json()
+    assert stats["teams"] == [0, 1] and stats["sans_issue"] == 1 and stats["sans_gagnant"] == 0
+    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith(";Joueur 3 et Joueur 4")
+    client.post(f"{url}/points/undo", json={})
+    assert client.post(f"{url}/points/undo", json={}).json()["points"][0]["winner"] == 0
+
+
+def test_questions_start_with_the_games(client, clip, monkeypatch):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    with store.db() as c:
+        c.execute("DELETE FROM points WHERE video_id = ?", [video_id])
+        for k in range(9):
+            c.execute("INSERT INTO points (video_id, start, end, status) VALUES (?, ?, ?, 'valide')", [video_id, 10 * k + 1, 10 * k + 8])
+    ids = [p["id"] for p in client.get(f"{url}/points").json()["points"]]
+    lost = {i: (0 if k < 4 else 1, "sol") for k, i in enumerate(ids)}  # la balle : 4 points à l'équipe 1, puis 5 à l'équipe 0
+    monkeypatch.setattr("padel.flight.endings", lambda c, video, points: {p["id"]: lost[p["id"]] for p in points})
+    monkeypatch.setattr(pts, "services", lambda c, video_id: [])
+    board = client.get(f"{url}/points").json()["score"]
+    assert [g["winner"] for g in board["games"]] == [1, 0] and board["ask"]["games"] == [ids[3], ids[7]]
+    assert board["points"][str(ids[0])]["ball"] == {"loser": 0, "how": "sol"} and board["points"][str(ids[0])]["chance"] < 0.3
+    for i, team in ((ids[3], 1), (ids[7], 0)):
+        data = client.post(f"{url}/points/set", json={"id": i, "winner": team}).json()
+    assert data["score"]["ask"]["games"] == [] and ids[3] not in data["score"]["ask"]["points"]
+
+
 def test_a_forced_error_names_who_forced_it(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"
@@ -703,7 +746,7 @@ def test_a_double_fault_is_the_servers_and_gives_the_point_away(client, clip):
     stats = client.get(f"{url}/stats").json()
     assert stats["teams"] == [1, 0] and stats["sans_issue"] == 0
     assert [(p["double_faute"], p["directe"]) for p in stats["players"]] == [(0, 0), (0, 0), (1, 0), (0, 0)]
-    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 3;Double faute;;oui;Joueur 3;0 - 0;0 - 0")
+    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 3;Double faute;;oui;Joueur 3;0 - 0;0 - 0;Joueur 1 et Joueur 2")
     assert stats["premieres_ratees"] == 1  # avant une double faute, la première balle a forcément été ratée
 
     wait(client, video_id)
@@ -732,7 +775,7 @@ def test_a_missed_first_serve_stays_with_the_start_of_the_point(client, clip):
     do("validate", id=first["id"])
     stats = client.get(f"{url}/stats").json()
     assert stats["premieres_ratees"] == 1 and stats["players"][0]["gagnant"] == 1
-    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 1;Coup gagnant;;oui;;0 - 0;0 - 0")
+    assert client.get(f"{url}/points.csv").text.splitlines()[1].endswith("Joueur 1;Coup gagnant;;oui;;0 - 0;0 - 0;Joueur 1 et Joueur 2")
     assert do("set", id=first["id"], first_fault=False)[0] == 0
 
     client.post(f"{url}/main", json={"on": True})
@@ -770,7 +813,7 @@ def test_server_and_score_are_proposed_and_can_be_corrected(client, clip):
     board = do("set", id=ids[1], score={"games": [5, 2], "points": [2, 3]})
     assert score(board, 1)[:2] == (["30", "40"], [5, 2]) and score(board, 2)[:2] == (["40", "40"], [5, 2])
     lines = client.get(f"{url}/points.csv").text.splitlines()
-    assert lines[0].endswith("serveur;jeux_avant;score_avant") and lines[2].endswith("Joueur 3;5 - 2;30 - 40")
+    assert lines[0].endswith("serveur;jeux_avant;score_avant;gagne_par") and "Joueur 3;5 - 2;30 - 40;" in lines[2]
     for games, points in (([7, 2], [0, 0]), ([6, 3], [0, 0]), ([1, 1], [4, 2]), ([0, 0], [-1, 0])):
         assert client.post(f"{url}/points/set", json={"id": ids[1], "score": {"games": games, "points": points}}).status_code == 422
     assert score(do("undo"), 1)[0] == ["15", "0"]

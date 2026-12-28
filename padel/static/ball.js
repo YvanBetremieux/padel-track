@@ -15,8 +15,8 @@ export function ballPanel(video, { refresh }) {
     await refresh();
   });
 
-  /** `ball` : points et secondes de vidéo où elle reste à suivre ; `total` : nombre de points. */
-  function draw(ball, total) {
+  /** `ball` : points et secondes de vidéo où elle reste à suivre ; `total` : nombre de points ; `winners` : fois où elle disait juste, et faux. */
+  function draw(ball, total, winners) {
     el.hidden = !ball || !total;
     if (el.hidden) return;
     const job = activeJob(video, 'balle'), result = video.jobs.find((j) => j.kind === 'balle' && j.status === 'fini')?.result;
@@ -31,7 +31,8 @@ export function ballPanel(video, { refresh }) {
           say(result?.vitesse ? `Environ ${long(ball.seconds / result.vitesse)} de calcul. ` : `${film(ball.seconds)} de vidéo à regarder. `, 'Ensuite, cela se fera tout seul après chaque analyse.'),
         ]
         : result?.vitesse && say(`${film(result.secondes)} de vidéo en ${film(result.secondes / result.vitesse)}, sur ${CHIP[result.calcul] ?? result.calcul}.`),
-      done > 0 && say('Rouge : la balle et son trajet. Orange : devinée entre deux images. Sous la vidéo, le vert montre quand elle est suivie. Elle ne change encore rien à la découpe.'),
+      done > 0 && say('Rouge : la balle et son trajet. Orange : devinée entre deux images. Sous la vidéo, le vert montre quand elle est suivie.'),
+      winners?.[0] + winners?.[1] >= 10 && say(`Elle aide à trouver qui gagne : dans tes points notés, elle seule disait juste ${winners[0]} fois sur ${winners[0] + winners[1]}.`),
       result?.note && h('p', { class: 'warn small' }, result.note));
   }
   return { el, draw };

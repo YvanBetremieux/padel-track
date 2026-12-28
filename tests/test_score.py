@@ -128,3 +128,28 @@ def test_someone_can_say_that_nothing_is_missing():
         board = read(clips, serves, nothing=[service])
         assert not [t for t in lost(board) if clips[7].end <= t <= clips[8].start] and board["alerts"]
     assert lost(read(clips, gone.serves, nothing=[clips[2].end + 1])) == [service]  # un autre endroit
+
+
+def test_the_ball_only_hints_at_the_winner():
+    clips = match(GAMES)
+    for i, clip in enumerate(clips):
+        clip.winner, clip.chance = None, 0.8 if "AB".index("".join(GAMES)[i]) == 0 else 0.2
+    board = read(clips)
+    assert [g["winner"] for g in board["games"]] == [read(match(GAMES))["games"][k]["winner"] for k in range(6)]
+    chances = [board["points"][i]["chance"] for i in range(len(clips))]
+    assert all((x > 0.5) == (w == "A") for x, w in zip(chances, "".join(GAMES)))
+    # Un jeu fini en quatre points : la même équipe les a tous gagnés, et chaque indice sert aux trois autres.
+    assert max(chances[-8:-4]) < 0.05 and chances[0] < 0.95
+
+
+def test_the_last_point_of_a_game_tells_who_won_it():
+    clips, last = match(GAMES), 0
+    for clip in clips:
+        clip.winner = None
+    for game in GAMES:  # une seule réponse par jeu
+        last += len(game)
+        clips[last - 1].winner = "AB".index(game[-1])
+    board = read(clips)
+    assert [g["games"] for g in board["games"]] == [g["games"] for g in read(match(GAMES))["games"]]
+    assert all(board["points"][i]["chance"] < 0.05 for i in range(last - 8, last - 4))  # quatre points, donc tous
+    assert 0.4 < board["points"][0]["chance"] < 0.8  # ici, on ne sait pas lesquels

@@ -6,7 +6,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from padel import learn, score, serves
+from padel import flight, learn, score, serves
 from padel.store import CUT, db, folder, get_video
 from padel.tracks import (
     Activity, Tracks, activity, another, compare, identify, margins, movement, players_of, rallies, widen,
@@ -15,7 +15,7 @@ from padel.tracks import (
 OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": "Faute provoquée", "double_faute": "Double faute"}
 FIELDS = (
     "id", "start", "end", "status", "manual", "player", "outcome", "forced_by", "first_fault", "server", "score",
-    "near_team", "near_swap", "far_swap", "locked",
+    "winner", "near_team", "near_swap", "far_swap", "locked",
 )  # fmt: skip
 
 
@@ -42,7 +42,7 @@ def played(c: sqlite3.Connection, video_id: int, *statuses: str) -> list[dict]:
 
 def _save(c: sqlite3.Connection, video_id: int, point: dict) -> None:
     row = {"status": "propose", "manual": 0, "player": None, "outcome": None, "forced_by": None, "first_fault": 0,
-           "server": None, "score": None, "near_team": 1, "near_swap": 0, "far_swap": 0, "locked": 0, "id": None, **point}  # fmt: skip
+           "server": None, "score": None, "winner": None, "near_team": 1, "near_swap": 0, "far_swap": 0, "locked": 0, "id": None, **point}  # fmt: skip
     row["score"] = json.dumps(row["score"]) if row["score"] else None
     marks = ", ".join("?" * (len(FIELDS) + 1))
     c.execute(
@@ -257,7 +257,7 @@ def undo(c: sqlite3.Connection, video_id: int) -> int | None:
         raise BadEdit("Rien à annuler.")
     # Ces champs manquent aux états enregistrés avant leur ajout.
     before, restored = load(c, video_id), [
-        {"forced_by": None, "first_fault": 0, "server": None, "score": None, **p} for p in json.loads(last["points"])
+        {"forced_by": None, "first_fault": 0, "server": None, "score": None, "winner": None, **p} for p in json.loads(last["points"])
     ]
     c.execute("DELETE FROM points WHERE video_id = ?", [video_id])
     for point in restored:
@@ -307,9 +307,10 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
 
     if action == "set":
         was = point["start"], point["end"]
-        for key in ("player", "outcome", "forced_by", "first_fault", "server", "score", "start", "end"):
+        for key in ("player", "outcome", "forced_by", "first_fault", "server", "score", "winner", "start", "end"):
             if key in body:
                 point[key] = body[key]
+        _agree(point, body)
         point["manual"] = 1  # une nouvelle découpe ne doit pas effacer cette correction
         _known(point)
         if point["forced_by"] is not None and not (
@@ -338,7 +339,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
             raise BadEdit("Place la lecture à l'intérieur du point pour le couper.")
         # L'issue est celle de la dernière balle : elle reste sur la seconde partie. Le service, sur la première.
         changed = [
-            {**point, "end": at, "player": None, "outcome": None, "forced_by": None, "status": "propose", "manual": 1},
+            {**point, "end": at, "player": None, "outcome": None, "forced_by": None, "winner": None, "status": "propose", "manual": 1},
             {**point, "id": None, "start": at, "first_fault": 0, "server": None, "score": None, "status": "propose", "manual": 1},
         ]
     elif action == "merge":
@@ -367,9 +368,20 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
     return target
 
 
+def _agree(point: dict, body: dict) -> None:
+    """Le gagnant et l'issue disent la même chose. Sinon, c'est ce qui vient d'être noté qui compte."""
+    told = winner(point)
+    if body.get("winner") is not None and body["winner"] != told:
+        point.update(player=None, outcome=None)
+    else:
+        point["winner"] = told
+
+
 def _known(point: dict) -> None:
     if point["player"] not in (None, 1, 2, 3, 4) or point["outcome"] not in (None, *OUTCOMES):
         raise BadEdit("Joueur ou issue inconnus.")
+    if point.get("winner") not in (None, 0, 1):
+        raise BadEdit("Équipe inconnue.")
     if point.get("server") not in (None, 1, 2, 3, 4):
         raise BadEdit("Serveur inconnu.")
     point["first_fault"] = int(bool(point["first_fault"]))
@@ -399,10 +411,11 @@ def _cut(c: sqlite3.Connection, video_id: int, points: list[dict], body: dict) -
     point = {
         "id": known.get("id"), "start": round(start, 2), "end": round(end, 2), "status": "valide", "manual": 1,
         "near_team": before[-1]["near_team"] if before else 1,
-        **{key: body.get(key, known.get(key)) for key in ("player", "outcome")},
+        **{key: body.get(key, known.get(key)) for key in ("player", "outcome", "winner")},
         "first_fault": body.get("first_fault", known.get("first_fault", 0)),
         "server": known.get("server"), "score": known.get("score"),
     }  # fmt: skip
+    _agree(point, body)
     _known(point)
     if all(point[key] == known.get(key) for key in ("player", "outcome")):
         point["forced_by"] = known.get("forced_by")
@@ -485,9 +498,9 @@ def second_ball(point: dict) -> bool:
 
 
 def winner(point: dict) -> int | None:
-    """Équipe qui gagne le point, 0 ou 1, d'après son issue."""
+    """Équipe qui gagne le point, 0 ou 1, d'après son issue, ou parce que quelqu'un l'a dit."""
     if not (point["player"] and point["outcome"]):
-        return None
+        return point.get("winner")
     team = (point["player"] - 1) // 2
     return team if point["outcome"] == "gagnant" else 1 - team
 
@@ -508,9 +521,37 @@ def services(c: sqlite3.Connection, video_id: int) -> list[tuple[serves.Point, i
     return _services(video_id, get_video(c, video_id)["match_start"], *(p.stat().st_mtime_ns if p.exists() else 0 for p in paths))
 
 
+# À quel point ce que montre la balle dit vrai : (justes, faux) sur un premier match vérifié à la main, pris pour dix points.
+TRUST = {"sol": (7.5, 2.5), "vitre": (5.5, 4.5), "vol": (5.5, 4.5)}
+CLEAR = 0.8  # au-delà, le gagnant proposé n'est plus une question : vrai 12 fois sur 13 sur ce match, une fois les jeux connus
+
+
+def reliable(c: sqlite3.Connection) -> dict[str, tuple[int, int]]:
+    """Pour chaque indice de la balle, combien de fois il disait vrai et faux dans les points notés, tous matchs confondus."""
+    out = {how: [0, 0] for how in TRUST}
+    for row in c.execute("SELECT id FROM videos WHERE copy_of IS NULL AND camera IS NOT NULL ORDER BY id DESC LIMIT ?", [learn.MATCHES]).fetchall():
+        noted = [p for p in played(c, row["id"], "valide") if winner(p) is not None and p["outcome"] != "double_faute"]
+        lost = flight.endings(c, get_video(c, row["id"]), noted)
+        for p in noted:
+            if p["id"] in lost:
+                team, how = lost[p["id"]]
+                out[how][team == winner(p)] += 1
+    return {how: tuple(n) for how, n in out.items()}
+
+
+def hints(c: sqlite3.Connection, video_id: int, points: list[dict]) -> dict[int, dict]:
+    """Ce que la balle dit de la fin de chaque point : équipe qui perd, indice, et probabilité que l'équipe 0 gagne."""
+    lost = flight.endings(c, get_video(c, video_id), points)
+    if not lost:
+        return {}
+    sure = {how: (a + TRUST[how][0]) / (a + b + sum(TRUST[how])) for how, (a, b) in reliable(c).items()}
+    return {i: {"loser": team, "how": how, "chance": sure[how] if team else 1 - sure[how]} for i, (team, how) in lost.items()}
+
+
 def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
     """Serveur et score avant chaque point, jeux joués, et endroits où le compte ne tombe pas juste."""
     points, seen = played(c, video_id, "propose", "valide"), services(c, video_id)
+    told = hints(c, video_id, points)
     last = max((i for i, p in enumerate(points) if p["status"] == "valide"), default=-1)
 
     def serve(k: int, point: dict) -> score.Serve:
@@ -528,7 +569,8 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
             side = read[-1].side if read else None
             read = [*read[:-1], score.Serve(p["start"], p["player"], side)]
         clips.append(score.Clip(p["id"], p["start"], p["end"], winner(p), p["server"], p["score"], read, fault,
-                                p["status"] == "valide" or bool(p["manual"])))  # fmt: skip
+                                p["status"] == "valide" or bool(p["manual"]),
+                                told.get(p["id"], {}).get("chance", 0.5)))  # fmt: skip
     limit = points[last]["end"] if last >= 0 else 0
     loose = [serve(k, min(points, key=lambda p: abs(p["start"] - seen[k][0].start))) for k in free if seen[k][0].start < limit]
     video = get_video(c, video_id)
@@ -545,10 +587,24 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
             board["points"][clip.id] = {**now, "server": now["server"] or read, "sure_server": True, "game": len(board["games"])}
         else:
             board["points"][clip.id] = {"server": read, "sure_server": True, "call": None}
-    starts = {p["id"]: p["start"] for p in points}
+    by_id = {p["id"]: p for p in points}
     for game in board["games"]:
-        game["start"] = starts[game["clips"][0]] if game["clips"] else None
-    return {**board, "auto": golden is None, "legible": bool(seen)}
+        game["start"] = by_id[game["clips"][0]]["start"] if game["clips"] else None
+    for i, now in board["points"].items():
+        hint = told.get(i)
+        now["ball"] = hint and {"loser": hint["loser"], "how": hint["how"]}
+        now.setdefault("chance", hint["chance"] if hint else 0.5)
+    return {**board, "ask": _questions(board, by_id), "auto": golden is None, "legible": bool(seen)}
+
+
+def _questions(board: dict, points: dict[int, dict]) -> dict[str, list[int]]:
+    """Points dont il faut demander le gagnant : le dernier de chaque jeu, qui dit qui gagne le jeu, puis les plus incertains."""
+    def open_(i: int) -> bool:
+        return winner(points[i]) is None and points[i]["outcome"] != "double_faute" and bool(board["points"][i].get("counts"))
+
+    games = [i for game in board["games"] for i in game["clips"][-1:] if open_(i)]
+    doubt = {i: abs(now["chance"] - 0.5) for i, now in board["points"].items() if open_(i) and i not in games}
+    return {"games": games, "points": sorted((i for i, d in doubt.items() if d < CLEAR - 0.5), key=doubt.get)}
 
 
 def _forgotten(c: sqlite3.Connection, video: dict, points: list[dict], free: list, t: float) -> list[float] | None:
@@ -587,15 +643,12 @@ def stats(c: sqlite3.Connection, video_id: int) -> dict:
     moves = movement(tracks, points) if tracks and points else None
     board = scoreboard(c, video_id)
     served = serving(points, board)
-    players, teams = [], [0, 0]
+    players, teams = [], [sum(winner(p) == team for p in points) for team in (0, 1)]
     for n in range(1, 5):
         mine = [p["outcome"] for p in points if p["player"] == n and p["outcome"]]
         row = {"player": n, "name": names[n - 1], **{o: mine.count(o) for o in OUTCOMES}}
         row["a_provoque"] = sum(p["forced_by"] == n for p in points)
         row.update(served[n])
-        won = mine.count("gagnant")
-        teams[(n - 1) // 2] += won
-        teams[1 - (n - 1) // 2] += len(mine) - won
         if moves and moves[n]["seen"]:
             row["distance"] = round(moves[n]["distance"] / moves[n]["points"], 1)
             row["net"] = round(100 * moves[n]["net"] / moves[n]["seen"])
@@ -606,6 +659,7 @@ def stats(c: sqlite3.Connection, video_id: int) -> dict:
         "teams": teams,
         "points": len(points),
         "a_valider": len(played(c, video_id, "propose")),
+        "sans_gagnant": sum(winner(p) is None for p in points),
         "sans_issue": sum(not (p["player"] and p["outcome"]) for p in points),
         "premieres_ratees": sum(second_ball(p) for p in points),
         "premieres_notees": any(p["first_fault"] for p in points),

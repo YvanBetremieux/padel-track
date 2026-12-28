@@ -55,6 +55,18 @@ export function scoring(point, score, names, set) {
   return parts;
 }
 
+/** Ce qu'il faut encore demander pour connaître le score : d'abord qui gagne chaque jeu. `ask` commence les questions. */
+export function questions(score, { ask, main }) {
+  const { games, points } = score.ask, total = score.games.length;
+  if (!games.length && !points.length) return null;
+  const known = total - games.length;
+  return h('div', { class: 'stack small', style: { gap: '6px' } },
+    games.length > 0
+      ? h('p', {}, `Il me manque le gagnant de ${games.length} jeu${games.length > 1 ? 'x' : ''}. Une question par jeu suffit : qui gagne son dernier point ?`)
+      : h('p', { class: 'muted' }, `${total ? `${known > 1 ? `Les ${known} jeux ont` : 'Le jeu a'} leur gagnant. `.replace('Le jeu a leur', 'Le jeu a son') : ''}${points.length} point${s(points.length)} reste${points.length > 1 ? 'nt' : ''} incertain${s(points.length)}.`),
+    h('div', {}, h('button', { class: main && games.length ? 'main' : '', onclick: ask }, games.length ? `Répondre à ${games.length} question${s(games.length)}` : 'Lever les doutes')));
+}
+
 let unfolded = false; // la liste reste ouverte quand on en corrige plusieurs à la suite
 
 /** Ce qui cloche, en mots, et où. `add` et `nothing` répondent à un point qui semble manquer. */

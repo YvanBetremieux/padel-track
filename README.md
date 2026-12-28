@@ -26,15 +26,18 @@ Deux façons de découper un match : laisser le logiciel proposer les points (é
 2. **Analyse** : essaie d'abord sur quelques minutes (durée au choix) pour voir la qualité et la vitesse, puis demande les 10 points suivants (ou 5, 20, 50, tous), ou lance le match entier : ce qui est déjà analysé n'est pas refait. Dans les deux cas, les points arrivent dans la liste au fur et à mesure, donc tu valides pendant que la recherche continue. Pour un match entier lancé de zéro, les premiers arrivent après 5 minutes de match lues, le temps de comprendre qui sert. La recherche des points suivants peut toujours garder quelques points d'avance. L'analyse reprend où elle en était après une pause ou un arrêt. « Le match commence ici », sous le lecteur, fait ignorer l'échauffement ; si des points déjà validés se retrouvent avant, un bouton permet de les reprendre.
 3. **Points** : chaque point tourne en boucle, valide-le au clavier. Sous la vidéo, une barre ne couvre que ce point : glisse dessus pour te placer, et coupe s'il contient deux échanges. Un curseur règle la découpe automatique, et deux marges fixent ce qui est gardé avant l'engagement et après le point.
    Après 20 points validés, le logiciel apprend de tes corrections, sur ta machine et tous matchs confondus : surtout à écarter les passages qui ressemblent à ceux que tu supprimes. Il se contrôle sur des points mis de côté, et ne change rien tant qu'il n'aide pas nettement ; il réessaie tous les 5 points validés. Une case permet de s'en passer pour un match.
-   **Balle** : elle est suivie toute seule après chaque analyse, dans les points puis entre eux, et laisse passer tout ce que tu lances. Elle est entourée sur la vidéo, avec son trajet, et une ligne verte sous la vidéo montre quand elle est suivie. « Pause » puis « Abandonner » l'arrête pour ce match. Cela ne change encore ni la découpe ni les issues.
+   **Balle** : elle est suivie toute seule après chaque analyse, dans les points puis entre eux, et laisse passer tout ce que tu lances. Elle est entourée sur la vidéo, avec son trajet, et une ligne verte sous la vidéo montre quand elle est suivie. « Pause » puis « Abandonner » l'arrête pour ce match.
    « Enregistrer mes mesures » crée un petit fichier (positions des joueurs et de la balle, instants des frappes, points corrigés) pour régler la découpe sur de vrais matchs. Il ne contient ni image, ni son, ni nom, et n'est envoyé nulle part.
    Pour repartir de zéro sans perdre ton travail : « Tous les matchs », puis « Recommencer à part ». L'analyse déjà faite est reprise, et l'original n'est pas touché.
 4. **Stats et clips** : match sans les pauses (sans rien valider si tu veux), clips et montage par joueur, score jeu par jeu, points gagnés au service, points en CSV.
 
 **Score** : il se compte tout seul à partir de tes points validés, et les services lus dans la vidéo le contrôlent. L'autre équipe sert dès qu'un jeu est fini, et le serveur change de côté à chaque point : si les deux ne collent pas, **Points** liste les endroits à vérifier (point oublié, deux points dans un extrait, extrait en double, issue douteuse). Pour un point oublié, un bouton crée l'extrait autour du service, un autre dit que ce n'était pas un point. Rien n'est corrigé sans toi, et un score dont on n'est pas sûr s'affiche « ? ». Tu peux changer le serveur ou le score à n'importe quel point, par exemple si la vidéo commence en plein set : la suite est recomptée à partir de là. Avantages ou point en or se règle dans **Stats et clips**.
 
+**Qui gagne** : le logiciel propose l'équipe qui gagne chaque point, d'après le dernier trajet de la balle et le score, et dit pourquoi. Tu confirmes d'une touche. Le plus rapide : valide tes points sans rien noter, puis clique sur « Répondre » : il ne demande que le dernier point de chaque jeu, celui qui dit qui gagne le jeu. Il propose, il ne tranche pas : un point que tu n'as pas confirmé n'entre pas dans les stats. Le joueur et l'issue restent à noter si tu veux les stats par joueur.
+
 | Touche | Action |
 | --- | --- |
+| `T` `Y` | l'équipe qui gagne le point : la première, la seconde |
 | `1` à `4` | joueur qui joue la dernière balle (pour une faute, celui qui la rate) |
 | `G` `D` `P` `S` | coup gagnant, faute directe, faute provoquée, double faute au service |
 | `5` `6` | après une faute provoquée : l'adversaire qui l'a provoquée (facultatif) |
@@ -57,12 +60,13 @@ Tes matchs et tout ce que le logiciel produit sont dans `~/Library/Application S
 - `court.py` : homographie et distorsion à partir des repères
 - `detect.py` : RF-DETR (Apache 2.0), 6 images par seconde, en deux vues : tout le terrain, et un zoom sur le fond
 - `ball.py` : suivi de la balle. Ce qui est plus jaune que le fond et vient de bouger est trié par un petit réseau (52 000 paramètres, `ball.npz`, 0,2 Mo), puis relié en trajectoires. Il a appris sur 16 échanges d'un seul match, vus d'une caméra fixe : sur un terrain ou un éclairage très différent, il peut se tromper davantage
+- `flight.py` : trajets de la balle en 3D, avec une seule caméra. Sa place est retrouvée d'après la taille des joueurs, puis chaque vol d'après la pesanteur. Quand le dernier rebond se voit, le perdant est le bon 3 fois sur 4 (un seul match vérifié) ; quand la balle est perdue de vue avant, c'est pile ou face
 - `tracks.py` : suivi des 4 joueurs, agitation et frappes, identité et changements de côté
 - `serves.py` : découpe en points d'après les services (placement, montée au filet, changement de côté à chaque point, rotation des serveurs) ; si on ne les lit pas bien, la découpe se contente des courses et des frappes. Règles vérifiées sur les deux finales annotées de [PadelTracker100](https://doi.org/10.5281/zenodo.17020011) (CC BY 4.0)
 - `learn.py` : tri des passages en trop et découpe appris des corrections (régressions logistiques), avec contrôle sur des points mis de côté
 - `measures.py` : positions, frappes et corrections des matchs analysés, dans un petit fichier à donner si on le souhaite
 - `audio.py` : frappes dans le son, s'il y en a
-- `score.py` : score et serveur, en cherchant la suite de points qui respecte le mieux à la fois tes notes, les services lus et les règles
+- `score.py` : score et serveur, en cherchant la suite de points qui respecte le mieux à la fois tes notes, les services lus, la balle et les règles
 - `worker.py`, `app.py`, `points.py`, `store.py` : tâches de fond, serveur local, corrections, base SQLite
 
 ```bash

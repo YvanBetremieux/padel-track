@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
+from padel import flight
 from padel import points as pts
 from padel.audio import hits
 from padel.court import Court
@@ -189,6 +190,8 @@ class Job:
                 "DELETE FROM frames WHERE video_id = ? AND (? OR t < ? OR t >= ?)", [video_id, not same, start, end]
             )
             c.execute("UPDATE videos SET frames_by = ? WHERE id = ?", [self.params["model"], video_id])
+            if not same:
+                flight.forget(c, video_id)
         return same
 
     def missing(self, start: float, end: float) -> list[tuple[float, float]]:
@@ -355,6 +358,13 @@ class Job:
         self.tell(self.progress, "Chargement du modèle", force=True)
         eye, spent = None, p.setdefault("temps", 0.0)
         done, count = p.setdefault("fait", 0.0), p.setdefault("points", 0)
+        tracks = pts.get_tracks(video_id)
+
+        def fly() -> None:  # sans analyse, on ne sait pas où est la caméra
+            if tracks is not None:
+                flight.work_out(video_id, tracks, lambda part: self.tell(self.progress, "Calcul des trajectoires"))
+
+        fly()  # ce qui a été suivi avant
         while True:
             with db() as c:  # à chaque fois : les points ont pu changer entre-temps
                 if c.execute("SELECT 1 FROM jobs WHERE status = 'attente' AND kind != 'balle'").fetchone():
@@ -379,6 +389,7 @@ class Job:
             with db(alone=True) as c:
                 ball.keep(c, video_id, start, end, path)
                 c.execute("UPDATE jobs SET params = ? WHERE id = ?", [json.dumps(p), self.id])
+            fly()
         images = max(eye.count, 1) if eye else 1
         return {
             "secondes": round(done, 1),

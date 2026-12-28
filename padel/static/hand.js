@@ -2,7 +2,7 @@
 import { api, attempt, clock, COLORS, fill, h, nameFields, number, toast } from './base.js';
 import { matchLine, Player } from './player.js';
 import { called, doubts, gameTitle, scoring } from './score.js';
-import { forcers, pressed, tag, verdict, verdictKey } from './verdict.js';
+import { forcers, pressed, tag, verdict, verdictKey, winner } from './verdict.js';
 
 const REACTION = 0.4; // secondes entre ce qu'on voit et l'appui, à compter à la vitesse de lecture
 const SPEEDS = { pause: ['Entre les points', [1, 1.5, 2, 3, 4], 2], jeu: ['Pendant les points', [0.5, 1, 1.25, 1.5, 2], 1] };
@@ -69,7 +69,11 @@ export function handView(root, video, { refresh, go }) {
   const cancel = () => { begun = null; draw(); };
   const choose = (key, value) => {
     if (begun !== null) return finish({ [key]: value });
-    push(async () => { const p = find(target); if (p) accept(await edit('set', { id: p.id, [key]: p[key] === value ? null : value })); });
+    push(async () => {
+      const p = find(target), same = key === 'winner' ? winner(p) === value : p?.[key] === value;
+      if (!p || (key === 'winner' && same && p.player && p.outcome)) return;
+      accept(await edit('set', { id: p.id, [key]: same ? null : value }));
+    });
   };
   const force = (rank) => begun === null && push(async () => {
     const p = find(target), n = forcers(p)[rank];
@@ -169,8 +173,8 @@ export function handView(root, video, { refresh, go }) {
     fill(panel,
       h('div', { class: 'row' },
         h('button', { class: 'main big', onclick: ACTIONS.Enter }, live ? 'Le point est fini' : 'Le point commence', h('kbd', {}, 'Entrée')),
-        h('span', { class: 'muted small' }, live ? 'Une touche de joueur ou d’issue finit aussi le point, et le note en même temps. B n’arrête pas le point.' : 'Appuie au moment du service. Je garde 1 seconde avant, et 1 après la fin.')),
-      h('div', { class: 'stack', style: { gap: '8px' } }, verdict(live ? { first_fault: missed } : point, names, { off: !live && !point, choose, fault })),
+        h('span', { class: 'muted small' }, live ? 'Une touche d’équipe, de joueur ou d’issue finit aussi le point, et le note en même temps. B n’arrête pas le point.' : 'Appuie au moment du service. Je garde 1 seconde avant, et 1 après la fin.')),
+      h('div', { class: 'stack', style: { gap: '8px' } }, verdict(live ? { first_fault: missed } : point, names, { off: !live && !point, choose, fault, now: live ? null : score?.points[point?.id] })),
       h('div', { class: 'row tools' },
         live ? tool('Annuler ce début', 'Z', cancel) : tool('Annuler', 'Z', ACTIONS.z, !canUndo),
         tool('Supprimer', '⌫', change('delete'), live || !point),

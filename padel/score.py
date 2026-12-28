@@ -7,6 +7,7 @@ qu'un point manque, est en double ou a été mal noté : on le signale, sans rie
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from math import exp, log
 
 MATE = {0: 0, 1: 2, 2: 1, 3: 4, 4: 3}
 CALLS = ("0", "15", "30", "40")
@@ -35,6 +36,7 @@ class Clip:
     """Un extrait de la liste. `winner` : équipe qui gagne le point (0 ou 1), `server` et `score` : fixés à la main.
 
     `fault` : double faute, donc perdue par le serveur. `checked` : quelqu'un a vérifié que c'est bien un point.
+    `chance` : probabilité que l'équipe 0 le gagne, d'après la balle.
     """
 
     id: int
@@ -46,6 +48,7 @@ class Clip:
     serves: list[Serve] = field(default_factory=list)
     fault: bool = False
     checked: bool = True
+    chance: float = 0.5
 
 
 @dataclass
@@ -156,11 +159,14 @@ def _run(slots: list[_Slot], golden: bool, known: bool):
             here = _set(state, slot.score) if slot.score else state
             options = [(slot.gone, here, None)]
             seen = _seen(slot, here, golden) + slot.there
-            noted = slot.winner
+            noted, chance = slot.winner, slot.clip.chance if slot.clip else 0.5
             if noted is None and slot.fault and (server := server_of(here)):
                 noted = 1 - (server - 1) // 2
             for w in (0, 1):
-                price = UNKNOWN if noted is None else FLIPPED * (w != noted)
+                if noted is None:
+                    price = UNKNOWN - log(2 * (1 - chance if w else chance))
+                else:
+                    price = FLIPPED * (w != noted)
                 options += [(seen + price + more, to, w) for more, to in after(here, w, golden)]
             for cost, to, winner in options:
                 arcs.append((state, here, to, cost, winner))
@@ -171,6 +177,32 @@ def _run(slots: list[_Slot], golden: bool, known: bool):
         layer = {state: cost for cost, state in kept}
         steps.append((slot, [arc for arc in arcs if arc[2] in layer]))
     return steps, min(layer.values()), layer
+
+
+def _chances(steps: list, layer: dict) -> list[float]:
+    """Pour chaque point, probabilité que l'équipe 0 l'ait gagné, en pesant tous les matchs possibles et pas seulement le meilleur."""
+    after_, behind = {state: 1.0 for state in layer}, []
+    for _, arcs in reversed(steps):
+        behind.append(after_)
+        now = defaultdict(float)
+        for state, _, to, cost, _ in arcs:
+            if to in after_:
+                now[state] += exp(-cost) * after_[to]
+        most = max(now.values())
+        after_ = {state: v / most for state, v in now.items()}
+    before, out = {state: 1.0 for state in after_}, []
+    for (_, arcs), later in zip(steps, reversed(behind)):
+        now, won = defaultdict(float), [0.0, 0.0]
+        for state, _, to, cost, winner in arcs:
+            if state in before and to in later:
+                way = before[state] * exp(-cost)
+                now[to] += way
+                if winner is not None:
+                    won[winner] += way * later[to]
+        most = max(now.values())
+        before = {state: v / most for state, v in now.items()}
+        out.append(won[0] / (sum(won) or 1.0) if sum(won) else 0.5)
+    return out
 
 
 def _call(state: tuple, golden: bool) -> list[str]:
@@ -214,7 +246,7 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
     state = min(ahead[0], key=lambda s: ahead[0][s])
     so_far = {s: 0.0 for s in ahead[0]}
     game, inside = {"clips": [], "from": None}, defaultdict(int)
-    for (slot, arcs), later in zip(steps, ahead[1:]):
+    for (slot, arcs), later, chance in zip(steps, ahead[1:], _chances(steps, layer)):
         # Prix du meilleur match complet, selon ce qu'on affirme ici : le score est sûr si tout autre coûte nettement plus.
         rivals, coming = defaultdict(lambda: 1e9), {}
         for a, here, to, cost, winner in arcs:
@@ -235,7 +267,8 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
                 "server": server_of(here) or None, "sure_server": sure("server", server_of(here)),
                 "call": _call(here, golden), "games": list(here[4:6]), "sets": [list(s) for s in here[6]],
                 "sure": sure("points", here[:2], here[4:]), "sure_games": sure("games", here[4:]),
-                "counts": winner is not None, "winner": winner, "sure_winner": sure("winner", winner), "game": len(out["games"]),
+                "counts": winner is not None, "winner": winner, "sure_winner": sure("winner", winner),
+                "chance": round(chance, 3), "game": len(out["games"]),
             }  # fmt: skip
             game["clips"].append(slot.clip.id)
         out["alerts"] += _doubts(slot, winner, here, main, sure("winner", winner))

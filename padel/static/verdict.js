@@ -1,5 +1,6 @@
 // Qui joue la dernière balle, et comment le point se finit : boutons, touches et résumé, partagés par les vues.
 import { COLORS, h, number, OUTCOMES } from './base.js';
+import { teams } from './score.js';
 
 export const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee', s: 'double_faute' };
 
@@ -16,17 +17,49 @@ export function pressed(e) {
   return { digit: +(e.code.match(/^(?:Digit|Numpad)([1-6])$/)?.[1] ?? 0), key: e.key.length === 1 ? e.key.toLowerCase() : e.key };
 }
 
+/** Équipe qui gagne ce point, 0 ou 1, quand quelqu'un l'a dit. */
+export function winner(p) {
+  if (!(p?.player && p.outcome)) return p?.winner ?? null;
+  const team = p.player <= 2 ? 0 : 1;
+  return p.outcome === 'gagnant' ? team : 1 - team;
+}
+
+/** Ce que le logiciel propose : l'équipe, à quel point il y croit, et pourquoi. */
+export function proposal(point, now, names) {
+  if (!point || !now || winner(point) !== null || point.outcome === 'double_faute') return null;
+  const team = now.chance >= 0.5 ? 0 : 1, trust = Math.max(now.chance, 1 - now.chance), who = teams(names);
+  const seen = { sol: (n) => `la balle a rebondi chez ${who[n]} sans revenir`, vitre: (n) => `la balle est sortie sans rebondir, jouée par ${who[n]}`, vol: (n) => `la balle est partie chez ${who[n]} et je l’ai perdue de vue` };
+  const why = now.ball && `${seen[now.ball.how](now.ball.loser)}.`;
+  if (trust < 0.6) return { team: null, text: ['Je ne sais pas.', why && ` Je vois seulement que ${why}`] };
+  const say = trust >= 0.8 ? 'Je propose' : 'Peut-être';
+  // La balle peut dire le contraire du score : dans ce cas, c'est le score qui l'emporte.
+  return { team, text: [`${say} ${who[team]} : `, now.ball && now.ball.loser !== team ? why : 'c’est ce qui va le mieux avec le score.'] };
+}
+
 /** Ce que fait cette touche si elle désigne un joueur, une issue ou un provoqueur. */
 export function verdictKey({ digit, key }, { choose, force, fault }) {
   if (key === 'b') return fault;
+  if (key === 't' || key === 'y') return () => choose('winner', key === 't' ? 0 : 1);
   if (digit > 4) return () => force(digit - 5);
   if (digit) return () => choose('player', digit);
   return OUTCOME_KEYS[key] && (() => choose('outcome', OUTCOME_KEYS[key]));
 }
 
-export function verdict(point, names, { off = !point, choose, fault }) {
+/** Les deux équipes, celle que propose le logiciel en pointillés, et pourquoi. */
+export function winning(point, names, { off = !point, choose, now = null }) {
+  const won = winner(point), guess = proposal(point, now, names);
   return [
-    h('span', { class: 'muted small' }, 'Qui joue la dernière balle ? Pour une faute, celui qui la rate ; pour une double faute, le serveur.'),
+    h('div', { class: 'choices two' }, teams(names).map((team, i) => h('button', { disabled: off, class: guess?.team === i ? 'guess' : '', 'aria-pressed': String(won === i), onclick: () => choose('winner', i) },
+      h('span', {}, team), h('kbd', {}, i ? 'Y' : 'T')))),
+    guess && h('span', { class: 'muted small' }, guess.text),
+  ];
+}
+
+export function verdict(point, names, { off = !point, choose, fault, now = null }) {
+  return [
+    h('span', { class: 'small' }, 'Qui gagne le point ?'),
+    winning(point, names, { off, choose, now }),
+    h('span', { class: 'muted small', style: { marginTop: '4px' } }, 'Pour les stats, si tu veux : qui joue la dernière balle ? Pour une faute, celui qui la rate ; pour une double faute, le serveur.'),
     h('div', { class: 'choices' }, names.map((name, i) => h('button', { disabled: off, style: { '--c': COLORS[i + 1] }, 'aria-pressed': String(point?.player === i + 1), onclick: () => choose('player', i + 1) },
       h('span', { class: 'who' }, name), h('kbd', {}, i + 1)))),
     h('div', { class: 'choices ends' }, Object.entries(OUTCOME_KEYS).map(([key, value]) => h('button', { disabled: off, 'aria-pressed': String(point?.outcome === value), onclick: () => choose('outcome', value) },
@@ -46,5 +79,5 @@ export function tag(p, names) {
   return h('span', { class: 'tag', title: issue },
     p.player && h('span', { style: { color: COLORS[p.player] } }, names[p.player - 1]),
     issue && h('span', { class: 'muted small' }, issue),
-    !p.player && !issue && h('span', { class: 'muted' }, `${number(p.end - p.start)} s`));
+    !p.player && !issue && (winner(p) === null ? h('span', { class: 'muted' }, `${number(p.end - p.start)} s`) : h('span', { class: 'small' }, `Gagné par ${teams(names)[winner(p)]}`)));
 }

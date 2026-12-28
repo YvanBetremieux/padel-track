@@ -155,6 +155,8 @@ def test_the_ball_is_followed_in_points_and_between(client, film):  # noqa: F811
     assert client.get(f"{url}/points").json()["ball"] == {"left": 0, "seconds": 0}
     (job,) = jobs_of(client, url)
     assert job["result"]["points"] == 2 and job["result"]["vitesse"] > 0
+    with store.db() as c:  # aucun joueur dans cette vidéo : pas de caméra, donc pas de vols, et rien à refaire
+        assert {r["flights"] for r in c.execute("SELECT flights FROM balls")} == {"[]"}
     path = client.get(f"{url}/balle?start=0&end=2.2").json()
     assert len(path) > 35 and all(np.hypot(x - where(t)[0], y - where(t)[1]) < 8 for t, x, y, _ in path)
     assert client.get(f"{url}/rythme").json()["ball"][0][0] < 0.6
