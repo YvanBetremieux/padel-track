@@ -306,6 +306,21 @@ def missing(c: sqlite3.Connection, video_id: int, points: list[dict], length: fl
     return out
 
 
+PIECE = 30.0  # secondes lues d'un coup entre les points : une pause ne fait pas perdre plus que ça
+
+
+def between(c: sqlite3.Connection, video_id: int, start: float, end: float) -> list[tuple[float, float]]:
+    """Tout ce qui n'a pas encore été regardé dans [start, end], par petits morceaux."""
+    out, at = [], start
+    known = c.execute("SELECT start, end FROM balls WHERE video_id = ? AND end > ? AND start < ? ORDER BY start", [video_id, start, end])
+    for a, b in [*map(tuple, known), (end, end)]:
+        if a - at > 0.5:
+            cuts = np.linspace(at, a, int(np.ceil((a - at) / PIECE)) + 1).round(3).tolist()
+            out += zip(cuts, cuts[1:])
+        at = max(at, b)
+    return out
+
+
 def keep(c: sqlite3.Connection, video_id: int, start: float, end: float, path: list[tuple]) -> None:
     """Enregistre un passage. Ce qu'on en savait déjà est remplacé."""
     old = c.execute("SELECT * FROM balls WHERE video_id = ? AND end > ? AND start < ?", [video_id, start, end]).fetchall()

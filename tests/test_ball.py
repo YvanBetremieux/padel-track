@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 import padel.store as store
 from padel import ball
+from padel.tracks import Tracks
 from test_app import analysed, client, clip, wait  # noqa: F401
 
 FPS, SIZE, GONE = 25, (640, 360), 2.4  # la balle disparaît à cet instant
@@ -132,10 +133,40 @@ def test_trial_then_all_points(client, film, monkeypatch):  # noqa: F811
     assert client.get(f"{url}/rythme").json()["ball"][0][0] < 0.3
     client.post(f"{url}/balle", json={})
     wait(client, video_id)
-    assert client.get(f"{url}/points").json()["ball"] == {"left": 0, "seconds": 0}
+    assert client.get(f"{url}/points").json()["ball"] == {"left": 0, "seconds": 0, "between": 0}  # rien d'analysé
     jobs = [j for j in client.get(url).json()["jobs"] if j["kind"] == "balle"]
     assert len(jobs) == 1 and jobs[0]["result"]["points"] == 1
     json.dumps(jobs)
+
+
+def test_what_lies_between_points_is_cut_in_pieces(client, clip):  # noqa: F811
+    video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
+    with store.db() as c:
+        assert ball.between(c, video_id, 10, 80) == [(10, 33.333), (33.333, 56.667), (56.667, 80)]
+        ball.keep(c, video_id, 5, 20, [])
+        ball.keep(c, video_id, 20.3, 60, [])
+        assert ball.between(c, video_id, 10, 80) == [(60, 80)]
+        assert ball.between(c, video_id, 0, 80.2) == [(0, 5), (60, 80.2)]
+        ball.keep(c, video_id, 60, 80, [])
+        assert ball.between(c, video_id, 10, 80) == []
+
+
+def test_the_ball_is_followed_between_points_too(client, film):  # noqa: F811
+    video_id = client.post("/api/videos", json={"path": str(film)}).json()["id"]
+    wait(client, video_id)
+    url, t = f"/api/videos/{video_id}", np.arange(0.4, 3.6, 0.16)
+    empty = [np.full((len(t), 4, *shape), np.nan, "f4") for shape in ((4,), (2,), (3,), ())]
+    Tracks(t, *empty).save(store.folder(video_id) / "tracks.npz")
+    with store.db() as c:
+        c.execute("INSERT INTO points (video_id, start, end, status) VALUES (?, 2.8, 3.2, 'valide')", [video_id])
+    todo = client.get(f"{url}/points").json()["ball"]
+    assert todo["left"] == 1 and todo["between"] == pytest.approx(3.0, abs=0.05)
+    client.post(f"{url}/balle", json={"between": True})
+    wait(client, video_id)
+    assert client.get(f"{url}/points").json()["ball"] == {"left": 0, "seconds": 0, "between": 0}
+    assert client.get(url).json()["jobs"][0]["result"]["points"] == 1
+    path = client.get(f"{url}/balle?start=0&end=1.2").json()
+    assert path[0][0] < 0.6 and all(np.hypot(x - where(t)[0], y - where(t)[1]) < 8 for t, x, y, _ in path)
 
 
 def test_the_ball_follows_into_the_measures_and_a_new_try(client, clip):  # noqa: F811

@@ -282,6 +282,14 @@ def test_match_start_sets_the_warm_up_aside(client, clip):
     assert min(p["start"] for p in after) >= begin
     assert client.get(f"{url}/stats").json()["points"] == 0
     assert client.post(f"{url}/points/add", json={"at": 1}).status_code == 400
+    # Le point validé qui ne compte plus est signalé, avec le début qui le ferait revenir.
+    aside = client.get(f"{url}/points").json()["aside"]
+    assert aside["count"] == 1 and aside["back"] <= before[0]["start"]
+    client.post(f"{url}/debut", json={"t": aside["back"]})
+    again = client.get(f"{url}/points").json()
+    assert again["aside"] is None and before[0]["id"] in [p["id"] for p in again["points"] if p["status"] == "valide"]
+    client.post(f"{url}/debut", json={"t": begin})
+    after = client.get(f"{url}/points").json()["points"]
 
     # Une correction non validée survit à un nouveau début, et effacer le début fait tout revenir.
     client.post(f"{url}/points/set", json={"id": after[0]["id"], "player": 2})

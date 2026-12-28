@@ -546,6 +546,7 @@ def positions(video_id: int, start: float, end: float):
 class Follow(BaseModel):
     start: float = Field(0, ge=0)
     trial: bool = False  # environ 1 minute de vidéo, à partir de `start`
+    between: bool = False  # les points, puis tout le reste de la partie analysée
 
 
 TRIAL = 60
@@ -553,7 +554,7 @@ TRIAL = 60
 
 @app.post("/api/videos/{video_id}/balle")
 def follow_ball(video_id: int, body: Follow):
-    """Cherche la balle dans les points qui ne l'ont pas encore."""
+    """Cherche la balle dans les points qui ne l'ont pas encore, et entre eux si on le demande."""
     with db(alone=True) as c:
         find(c, video_id)
         if c.execute(
@@ -561,7 +562,7 @@ def follow_ball(video_id: int, body: Follow):
         ).fetchone():
             raise HTTPException(409, "La balle est déjà en train d'être suivie.")
         c.execute("DELETE FROM jobs WHERE video_id = ? AND kind = 'balle'", [video_id])  # seul le dernier sert
-        add_job(c, video_id, "balle", {"debut": body.start, "secondes": TRIAL if body.trial else None})
+        add_job(c, video_id, "balle", {"debut": body.start, "secondes": TRIAL if body.trial else None, "partout": body.between})
         result = describe(c, video_id)
     runner.wake.set()
     return result
@@ -603,9 +604,16 @@ def review(c, video_id: int) -> dict:
     known = pts.learned(c, sound)
     points = pts.played(c, video_id, "propose", "valide")
     left = ball.missing(c, video_id, points, video["info"]["duration"])
+    span = pts.seen(c, video_id)
+    rest = ball.between(c, video_id, *span) if span else []
     return {
         "points": points,
-        "ball": {"left": len(left), "seconds": round(sum(b - a for a, b in left), 1)},
+        "ball": {
+            "left": len(left),
+            "seconds": round(sum(b - a for a, b in left), 1),
+            "between": round(sum(b - a for a, b in rest), 1),  # pas encore regardé, points et pauses compris
+        },
+        "aside": pts.aside(c, video_id),
         "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
         "quality": pts.quality(c, video_id),
         "score": pts.scoreboard(c, video_id),

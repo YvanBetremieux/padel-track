@@ -9,8 +9,8 @@ const film = (s) => (s < 120 ? `${Math.round(s)} s` : long(s)); // un essai se c
 export function ballPanel(video, { from, refresh }) {
   const el = h('div', { class: 'panel stack' });
   const say = (...text) => h('p', { class: 'muted small' }, ...text);
-  const launch = (trial) => attempt(async () => {
-    await api(`videos/${video.id}/balle`, { trial, start: +from().toFixed(2) });
+  const launch = (trial, between = false) => attempt(async () => {
+    await api(`videos/${video.id}/balle`, { trial, between, start: +from().toFixed(2) });
     toast('C’est parti. Tu peux continuer à valider pendant ce temps.');
     await refresh();
   });
@@ -36,6 +36,11 @@ export function ballPanel(video, { from, refresh }) {
           done > 0 && measured,
           done > 0 && ball.left > 0 && h('button', { onclick: launch(false) }, `Suivre dans ${ball.left > 1 ? `les ${ball.left} autres points` : 'le dernier point'}`),
           done > 0 && ball.left > 0 && say(`${cost[0].toUpperCase()}${cost.slice(1)}.`),
+          !ball.left && ball.between > 5 && [
+            h('button', { onclick: launch(false, true) }, 'Suivre aussi entre les points'),
+            say(`Encore ${result?.vitesse ? `environ ${long(ball.between / result.vitesse)} de calcul` : `${long(ball.between)} de vidéo`}. Cela servira à reconnaître les pauses. À faire avant d’enregistrer tes mesures.`),
+          ],
+          !ball.left && ball.between <= 5 && say('Les pauses sont faites aussi.'),
         ],
       done > 0 && say('Rouge : la balle et son trajet. Orange : devinée entre deux images. Sous la vidéo, le vert montre quand elle est suivie. Elle ne change encore rien à la découpe.'),
       result?.note && h('p', { class: 'warn small' }, result.note));

@@ -7,7 +7,7 @@ import { forcers, pressed, tag, verdict, verdictKey } from './verdict.js';
 
 export function pointsView(root, video, { refresh, go }) {
   const player = new Player(video);
-  let points = [], quality = null, score = null, canUndo = false, ball = null, sensitivity = 0, margins = null, learning = null, rhythm = null, current = null, busy = false;
+  let points = [], quality = null, score = null, canUndo = false, ball = null, sensitivity = 0, margins = null, learning = null, rhythm = null, aside = null, current = null, busy = false;
 
   const list = h('div', { class: 'panel list' });
   const panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' });
@@ -23,6 +23,7 @@ export function pointsView(root, video, { refresh, go }) {
     hint: 'Ouvre le premier vrai point du match, puis clique : l’échauffement sera ignoré.',
     // Pendant qu'un point défile, c'est tout ce point qui ouvre le match, pas l'instant où l'on appuie.
     at: () => { const p = find(current), t = player.time; return p && t >= p.start - 0.1 && t <= p.end + 0.1 ? p.start : t; },
+    checked: (t) => points.filter((p) => p.status === 'valide' && p.end <= t).length,
     done: async () => { player.forget(); await start(false); await refresh(); },
   });
   const slider = h('input', { type: 'range', min: -1, max: 1, step: 0.25, 'aria-label': 'Sensibilité de la découpe', onchange: () => cut({}) });
@@ -78,7 +79,7 @@ export function pointsView(root, video, { refresh, go }) {
     if (l.busy) waiting = setTimeout(attempt(async () => { const data = await api(`videos/${video.id}/points`); if (!busy) accept(data); }), 1500);
   }
   const find = (id) => points.find((p) => p.id === id);
-  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning } = data); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length); draw(); };
+  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning, aside } = data); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length); draw(); };
 
   function open(point, play = true) {
     current = point?.id ?? null;
@@ -216,6 +217,9 @@ export function pointsView(root, video, { refresh, go }) {
     const valid = points.filter((p) => p.status === 'valide').length;
     fill(summary, 
       h('h2', {}, `${valid} validés sur ${points.length}`),
+      aside && h('div', { class: 'stack small', style: { gap: '6px' } },
+        h('p', { class: 'warn' }, `${aside.count > 1 ? `${aside.count} points validés ne comptent plus` : '1 point validé ne compte plus'} : le début du match est réglé à ${clock(video.match_start)}.`),
+        h('div', {}, h('button', { onclick: () => begin.save(aside.back) }, aside.count > 1 ? 'Les reprendre' : 'Le reprendre'))),
       score && scoring(point, score, names, (change) => send('set', { id: point.id, ...change })),
       score && doubts(score, names, { open: visit, add: (a) => send('add', { at: a.span[0], end: a.span[1] }), nothing: (a) => send('nothing', { at: a.t }, false) }),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));

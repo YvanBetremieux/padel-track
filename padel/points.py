@@ -204,6 +204,26 @@ def publish(c: sqlite3.Connection, video_id: int, spans: list, tracks: Tracks, r
     return used
 
 
+def aside(c: sqlite3.Connection, video_id: int) -> dict | None:
+    """Points validés qui ne comptent plus parce que le match commence après eux, et le début qui les ferait revenir."""
+    begin = get_video(c, video_id)["match_start"]
+    lost = [p for p in load(c, video_id, "valide") if p["end"] <= begin]
+    if not lost:
+        return None
+    tracks = get_tracks(video_id)
+    back = min(lost[0]["start"], *([float(tracks.t[0])] if tracks is not None else []), begin)
+    return {"count": len(lost), "back": round(max(0.0, back), 2)}
+
+
+def seen(c: sqlite3.Connection, video_id: int) -> tuple[float, float] | None:
+    """Partie analysée du match. L'échauffement n'en fait pas partie."""
+    tracks = get_tracks(video_id)
+    if tracks is None or not len(tracks.t):
+        return None
+    span = max(float(tracks.t[0]), get_video(c, video_id)["match_start"]), float(tracks.t[-1])
+    return span if span[1] - span[0] > 1 else None
+
+
 def proposed(c: sqlite3.Connection, video_id: int) -> float:
     """Jusqu'où des points ont déjà été proposés."""
     return c.execute("SELECT coalesce(max(end), 0) FROM proposals WHERE video_id = ?", [video_id]).fetchone()[0]

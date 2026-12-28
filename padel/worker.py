@@ -342,7 +342,10 @@ class Job:
         return round(low, 2), round(high, 2)
 
     def ball(self) -> dict:
-        """Suit la balle dans les points où ce n'est pas encore fait, un par un. Un essai s'arrête après `secondes` de vidéo."""
+        """Suit la balle dans les points où ce n'est pas encore fait, un par un, puis entre eux si `partout`.
+
+        Un essai s'arrête après `secondes` de vidéo.
+        """
         from padel import ball
 
         p, video_id, length = self.params, self.video["id"], self.video["info"]["duration"]
@@ -352,6 +355,9 @@ class Job:
         while True:
             with db() as c:  # à chaque fois : les points ont pu changer entre-temps
                 todo = ball.missing(c, video_id, pts.played(c, video_id, "propose", "valide"), length)
+                in_points = bool(todo)
+                if not todo and p.get("partout") and (span := pts.seen(c, video_id)):
+                    todo = ball.between(c, video_id, *span)
             if p.get("secondes"):  # l'essai commence au point que l'on regarde
                 todo = [s for s in todo if s[1] > p["debut"]] or todo
             if not todo or (p.get("secondes") and done >= p["secondes"]):
@@ -365,11 +371,12 @@ class Job:
             def on_time(t: float) -> None:
                 read, taken = done + t - start, spent + time.monotonic() - began
                 text = f"{count} point{'s' if count > 1 else ''} fait{'s' if count > 1 else ''}" if count else "Recherche de la balle"
+                text = text if in_points else "Balle entre les points"
                 rest = f", encore {duration((done + left - read) * taken / read)}" if read > 5 else ""
                 self.tell(read / (done + left), text + rest)
 
             path = eye.follow(self.source, start, end, on_time)
-            spent, done, count = spent + time.monotonic() - began, done + end - start, count + 1
+            spent, done, count = spent + time.monotonic() - began, done + end - start, count + in_points
             p |= {"temps": round(spent, 2), "fait": round(done, 2), "points": count}
             with db(alone=True) as c:
                 ball.keep(c, video_id, start, end, path)

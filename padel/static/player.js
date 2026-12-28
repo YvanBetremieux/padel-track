@@ -183,7 +183,7 @@ export class Player {
 }
 
 /** « Le match commence ici » : tout ce qui précède est ignoré. */
-export function matchStart(player, { key, hint, at = () => player.time, done }) {
+export function matchStart(player, { key, hint, at = () => player.time, checked = () => 0, done }) {
   const { video } = player, row = h('div', { class: 'row start' });
   const save = attempt(async (t) => {
     Object.assign(video, await api(`videos/${video.id}/debut`, { t }));
@@ -191,7 +191,12 @@ export function matchStart(player, { key, hint, at = () => player.time, done }) 
     draw();
     await done();
   });
-  const here = () => save(+at().toFixed(2));
+  // Une touche à côté de « Fin + 1 s » : elle ne doit pas écarter sans rien dire des points déjà vérifiés.
+  const here = () => {
+    const t = +at().toFixed(2), lost = checked(t);
+    if (lost && !confirm(`Commencer le match à ${clock(t)} ? ${lost > 1 ? `Les ${lost} points que tu as validés avant ne compteront plus` : 'Le point que tu as validé avant ne comptera plus'}.`)) return;
+    save(t);
+  };
   function draw() {
     const set = video.match_start > 0;
     fill(row,
@@ -202,7 +207,7 @@ export function matchStart(player, { key, hint, at = () => player.time, done }) 
       set && h('button', { onclick: () => save(0) }, 'Effacer'));
   }
   draw();
-  return { el: row, here };
+  return { el: row, here, save };
 }
 
 /** Barre du point ouvert : elle ne couvre que lui, sur toute la largeur. On y glisse pour se placer. */
