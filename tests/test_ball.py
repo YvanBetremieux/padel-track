@@ -37,17 +37,17 @@ def film(tmp_path_factory):
         stream.codec_context.time_base = ticks
         for i in range(4 * FPS):
             t = i / FPS
-            image = Image.new("RGB", (4 * SIZE[0], 4 * SIZE[1]), (45, 110, 215))  # dessiné en grand : bords adoucis
+            image = Image.new("RGB", (2 * SIZE[0], 2 * SIZE[1]), (45, 110, 215))  # dessiné en grand : bords adoucis
             draw = ImageDraw.Draw(image)
-            draw.rectangle([0, 0, 2560, 330], fill=(60, 64, 66))
-            draw.line([0, 1100, 2560, 1100], fill=(235, 235, 240), width=14)
-            left = 1500 + 260 * np.sin(2 * t)
-            draw.rectangle([left, 560, left + 150, 1000], fill=(28, 30, 40))
-            draw.ellipse([left + 30, 440, left + 120, 560], fill=(200, 150, 120))
+            draw.rectangle([0, 0, 1280, 165], fill=(60, 64, 66))
+            draw.line([0, 550, 1280, 550], fill=(235, 235, 240), width=7)
+            left = 750 + 130 * np.sin(2 * t)
+            draw.rectangle([left, 280, left + 75, 500], fill=(28, 30, 40))
+            draw.ellipse([left + 15, 220, left + 60, 280], fill=(200, 150, 120))
             if t < GONE:
-                x, y = (4 * v for v in where(t))
-                draw.ellipse([x - 15, y - 15, x + 15, y + 15], fill=(205, 235, 60))
-            pixels = np.asarray(image.filter(ImageFilter.GaussianBlur(3)).resize(SIZE, Image.Resampling.BOX)).astype(float)
+                x, y = (2 * v for v in where(t))
+                draw.ellipse([x - 7.5, y - 7.5, x + 7.5, y + 7.5], fill=(205, 235, 60))
+            pixels = np.asarray(image.filter(ImageFilter.GaussianBlur(1.5)).resize(SIZE, Image.Resampling.BOX)).astype(float)
             pixels = np.clip(pixels + noise.normal(0, 2, pixels.shape), 0, 255).astype(np.uint8)
             frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
             frame.pts, frame.time_base = round(t / ticks), ticks

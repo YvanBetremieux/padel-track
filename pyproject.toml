@@ -15,8 +15,13 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["httpx", "pytest"]
+dev = [
+    "httpx",
+    "pytest",
+    "pytest-xdist>=3.9.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-n auto --dist worksteal"  # un groupe de tests par cœur
 pythonpath = ["."]
