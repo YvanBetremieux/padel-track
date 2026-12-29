@@ -51,6 +51,7 @@ Deux façons de découper un match : laisser le logiciel proposer les points (é
 | `M` | le match commence à ce point, ce qui précède est ignoré |
 | `X` | changement de côté à partir d'ici |
 | `J` `K` | inverser les 2 joueurs proches, les 2 opposés |
+| `V` | couper le son, le remettre ; le curseur à côté le baisse. Le réglage est gardé d'une fois sur l'autre |
 | `Espace` `←` `→` `↑` `↓` | lecture, 1 s avant ou après, point précédent ou suivant |
 
 Tes matchs et tout ce que le logiciel produit sont dans `~/Library/Application Support/Padel Track`, en dehors du dossier du logiciel : tu les retrouves après une mise à jour ou une réinstallation. Supprimer ce dossier remet tout à zéro.

@@ -19,6 +19,7 @@ export class Player {
     this.balls = new Map();
     this.overlay = true;
     this.media = h('video', { src: `/api/videos/${video.id}/lecture.mp4`, preload: 'auto', playsinline: true });
+    this.setSound(+(localStorage.getItem('son') ?? 100), localStorage.getItem('son-coupe') === 'oui');
     this.canvas = h('canvas');
     this.radar = h('canvas', { class: 'radar', width: 340, height: 640, role: 'img', 'aria-label': 'Position des joueurs vue de dessus' });
     this.el = h('div', { class: 'player' }, this.media, this.canvas);
@@ -39,6 +40,18 @@ export class Player {
   seek(t) { this.media.currentTime = Math.min(Math.max(0, t), this.video.info.duration - 0.05); }
   toggle() { this.media.paused ? this.play() : this.media.pause(); }
   play() { this.media.play().catch(() => {}); } // lecture automatique refusée : l'utilisateur appuiera sur Espace
+
+  /** Règle le son, de 0 à 100, et le retient pour tous les matchs. Au carré : à l'oreille, le bas du curseur baisse vraiment. */
+  setSound(level, off) {
+    this.level = level;
+    this.media.volume = (level / 100) ** 2;
+    this.media.muted = off;
+    localStorage.setItem('son', level);
+    localStorage.setItem('son-coupe', off ? 'oui' : 'non');
+    this.onSound?.();
+  }
+  /** Coupe le son, ou le remet comme il était. */
+  mute() { this.setSound(this.level || 30, !this.media.muted && this.level > 0); }
 
   /** Lit [start, end], en boucle si demandé. Sans argument : lecture libre. */
   show(start, end, loop = false) {
@@ -288,7 +301,25 @@ export function matchLine(player, pick) {
   return { el, draw };
 }
 
-/** Barre de lecture : pause, temps, vitesse, repères. */
+/** Le son : un bouton pour le couper, un curseur pour le baisser. `key` : la touche V est active dans cette vue. */
+export function sound(player, key = true) {
+  if (!player.video.info.has_audio) return null;
+  const slider = h('input', { type: 'range', min: 0, max: 100, step: 5, 'aria-label': 'Volume', oninput: () => player.setSound(+slider.value, false) });
+  const button = h('button', { onclick: () => player.mute() }), el = h('div', { class: 'sound' }, button, slider);
+  player.onSound = () => {
+    const off = player.media.muted || !player.level, name = off ? 'Remettre le son' : 'Couper le son';
+    slider.value = off ? 0 : player.level;
+    el.classList.toggle('off', off);
+    button.title = name;
+    button.setAttribute('aria-label', name);
+    fill(button, h('svg', { viewBox: '0 0 20 16', 'aria-hidden': 'true' }, h('path', { class: 'horn', d: 'M1 5.5h3.5L9 1.5v13l-4.5-4H1z' }),
+      h('path', { d: off ? 'M12.5 5.5l5 5m0-5l-5 5' : 'M12 5.2a4 4 0 0 1 0 5.6M14.5 2.8a7.4 7.4 0 0 1 0 10.4' })), key && h('kbd', {}, 'V'));
+  };
+  player.onSound();
+  return el;
+}
+
+/** Barre de lecture : pause, temps, son, vitesse, repères. */
 export function controls(player, { bar = true, extra = [] } = {}) {
   const { info } = player.video;
   const label = h('span', { class: 'muted' });
@@ -304,7 +335,7 @@ export function controls(player, { bar = true, extra = [] } = {}) {
     if (button.textContent !== icon) button.textContent = icon;
     if (bar && document.activeElement !== slider) slider.value = t;
   };
-  return h('div', { class: 'controls' }, button, label, extra, bar ? slider : h('span', { class: 'grow' }),
+  return h('div', { class: 'controls' }, button, label, extra, bar ? slider : h('span', { class: 'grow' }), sound(player, !bar),
     h('select', { 'aria-label': 'Vitesse', onchange: (e) => (player.media.playbackRate = +e.target.value) },
       [0.25, 0.5, 1, 1.5, 2].map((v) => h('option', { value: v, selected: v === 1 }, `${String(v).replace('.', ',')}×`))),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => (player.overlay = e.target.checked) }), 'Repères'));

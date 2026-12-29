@@ -210,6 +210,7 @@ export function pointsView(root, video, { refresh, go }) {
     Delete: on('delete'),
     z: () => canUndo && send('undo'),
     x: on('flip'),
+    v: () => player.mute(),
     j: on('swap', { side: 'near' }),
     k: on('swap', { side: 'far' }),
   };

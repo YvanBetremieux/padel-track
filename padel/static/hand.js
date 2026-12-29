@@ -1,6 +1,6 @@
 // Découper soi-même, en regardant : une touche au service, une à la fin du point. Ni terrain ni analyse.
 import { api, attempt, clock, COLORS, fill, h, nameFields, number, toast } from './base.js';
-import { matchLine, Player } from './player.js';
+import { matchLine, Player, sound } from './player.js';
 import { called, doubts, gameTitle, scoring } from './score.js';
 import { forcers, pressed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
 
@@ -22,7 +22,7 @@ export function handView(root, video, { refresh, go }) {
   const back = h('div', { class: 'panel stack' });
   root.append(h('div', { class: 'review hand' },
     h('div', { class: 'stack' }, summary, list, people, back),
-    h('div', {}, title, player.el, h('div', { class: 'controls' }, button, label, h('span', { class: 'grow' }),
+    h('div', {}, title, player.el, h('div', { class: 'controls' }, button, label, h('span', { class: 'grow' }), sound(player),
       Object.entries(SPEEDS).map(([key, [name, values]]) => h('label', { class: 'row small' }, name,
         h('select', { onchange: (e) => localStorage.setItem(`vitesse-${key}`, e.target.value) },
           values.map((v) => h('option', { value: v, selected: v === speed(key) }, `${String(v).replace('.', ',')}×`)))))),
@@ -115,6 +115,7 @@ export function handView(root, video, { refresh, go }) {
     ArrowDown: () => move(1),
     Escape: cancel,
     Backspace: () => (begun === null ? change('delete')() : cancel()),
+    v: () => player.mute(),
     z: () => (begun === null ? push(async () => { if (canUndo) { accept(await edit('undo')); check.follow(true); } }) : cancel()),
     l: change('stretch', { edge: 'end', by: 1 }),
     r: change('stretch', { edge: 'end', by: -0.5 }),
