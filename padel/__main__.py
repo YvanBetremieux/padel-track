@@ -1,10 +1,17 @@
 """Démarre le logiciel et ouvre la page : `uv run python -m padel`."""
 
 import argparse
+import asyncio
 import fcntl
+import logging
+import os
+import signal
 import socket
+import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import TextIO
@@ -39,8 +46,22 @@ def open_when_ready(port: int) -> None:
         time.sleep(0.2)
 
 
-def claim(home: Path) -> TextIO | str:
-    """Verrouille ce dossier de données, ou rend l'adresse du Padel Track qui l'utilise déjà."""
+def answers(url: str, patience: float = 20) -> bool:
+    """Ce Padel Track déjà ouvert répond-il encore ? Figé ou en pause, il garde sa place sans plus rien faire."""
+    limit = time.monotonic() + patience
+    while time.monotonic() < limit:
+        try:
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=max(0.1, limit - time.monotonic())).close()
+            return True
+        except urllib.error.HTTPError:
+            return True
+        except OSError:  # il démarre peut-être
+            time.sleep(0.2)
+    return False
+
+
+def claim(home: Path) -> TextIO | tuple[str, int | None]:
+    """Verrouille ce dossier de données, ou rend l'adresse et le numéro du Padel Track qui l'utilise déjà."""
     home.mkdir(parents=True, exist_ok=True)
     lock = (home / "ouvert.lock").open("a+")
     try:
@@ -48,7 +69,43 @@ def claim(home: Path) -> TextIO | str:
         return lock
     except BlockingIOError:
         lock.seek(0)
-        return f"http://127.0.0.1:{lock.read().strip() or PORT}/"
+        port, pid = [*lock.read().split(), None, None][:2]  # les versions d'avant n'écrivaient pas leur numéro
+        return f"http://127.0.0.1:{port or PORT}/", int(pid) if pid else None
+
+
+def take(home: Path) -> TextIO | str:
+    """Verrouille ce dossier, en refermant le Padel Track qui l'occupe s'il ne répond plus. Rend son adresse s'il répond."""
+    lock = claim(home)
+    if not isinstance(lock, tuple):
+        return lock
+    url = lock[0]
+    if answers(url, 2):
+        return url
+    print("Padel Track est déjà ouvert, j'attends sa réponse (20 secondes au plus).", flush=True)
+    if answers(url):
+        return url
+    lock = claim(home)  # il a pu se fermer entre-temps
+    if not isinstance(lock, tuple):
+        return lock
+    pid = lock[1]
+    if pid is None or "padel" not in subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout:
+        raise SystemExit("Padel Track est déjà ouvert mais ne répond plus. Pour le fermer :\n  pkill -9 -f 'Padel Track.command|-m padel'")
+    print("Il ne répond plus : je le ferme et je le rouvre. Rien n'est perdu.", flush=True)
+    try:
+        os.kill(pid, signal.SIGKILL)  # en pause, il ne peut pas se fermer lui-même ; ses tâches s'arrêtent avec lui
+    except ProcessLookupError:
+        pass
+    for _ in range(50):
+        lock = claim(home)
+        if not isinstance(lock, tuple):
+            return lock
+        time.sleep(0.1)
+    raise SystemExit("Impossible de fermer l'ancien Padel Track. Redémarre le Mac, puis relance-le.")
+
+
+def cut_short(record: logging.LogRecord) -> bool:
+    """Une vidéo coupée parce qu'on quitte n'est pas une erreur à montrer."""
+    return bool(record.exc_info and isinstance(record.exc_info[1], asyncio.CancelledError)) or "graceful shutdown" in record.getMessage()
 
 
 def main() -> None:
@@ -60,7 +117,7 @@ def main() -> None:
     old = store.older_data()
     for home in filter(None, (old, store.DATA)):
         # Un seul Padel Track à la fois sur les mêmes données. Le verrou disparaît avec le processus.
-        lock = claim(home)
+        lock = take(home)
         if isinstance(lock, str):
             print(f"Padel Track est déjà ouvert : {lock}")
             if not args.no_browser:
@@ -72,7 +129,7 @@ def main() -> None:
     with lock:
         port = free_port(args.port)
         lock.truncate(0)
-        lock.write(str(port))
+        lock.write(f"{port} {os.getpid()}")
         lock.flush()
 
         if port != args.port:
@@ -80,7 +137,11 @@ def main() -> None:
         if not args.no_browser:
             threading.Thread(target=open_when_ready, args=[port], daemon=True).start()
         print(f"\n  Padel Track : http://127.0.0.1:{port}/\n  Laisse cette fenêtre ouverte. Ctrl+C pour quitter.\n", flush=True)
-        uvicorn.run("padel.app:app", host="127.0.0.1", port=port, log_level="warning")
+        # Ctrl+Z ne ferait que le figer, en gardant sa place : il quitte aussi.
+        signal.signal(signal.SIGTSTP, lambda *_: os.kill(os.getpid(), signal.SIGINT))
+        # Une vidéo ouverte dans le navigateur ne finit jamais de se charger : Ctrl+C l'attendrait pour toujours.
+        logging.getLogger("uvicorn.error").addFilter(lambda record: not cut_short(record))
+        uvicorn.run("padel.app:app", host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=1)
 
 
 if __name__ == "__main__":

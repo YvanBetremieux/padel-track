@@ -1,10 +1,13 @@
 import os
+import signal
 import socket
 import subprocess
 import sys
 import time
 import urllib.request
 from pathlib import Path
+
+from padel import __main__ as start
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -48,3 +51,38 @@ def test_busy_port_moves_on_and_second_launch_finds_the_first(tmp_path):
     finally:
         third.terminate()
         third.wait(10)
+
+
+def test_leaving_does_not_wait_for_a_video_still_open(tmp_path):
+    (tmp_path / "1").mkdir()
+    with (tmp_path / "1" / "lecture.mp4").open("wb") as f:
+        f.truncate(50_000_000)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    for key in (signal.SIGINT, signal.SIGTSTP):  # Ctrl+C, puis Ctrl+Z, qui le figeait en gardant sa place
+        app = launch(tmp_path, port)
+        try:
+            assert answers(port)
+            with socket.create_connection(("127.0.0.1", port)) as browser:
+                browser.sendall(f"GET /api/videos/1/lecture.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+                assert b"200 OK" in browser.recv(200)
+                app.send_signal(key)
+                assert "Traceback" not in app.communicate(timeout=8)[0]
+        finally:
+            app.kill()
+
+
+def test_a_frozen_one_is_replaced(tmp_path, monkeypatch):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    app = launch(tmp_path, port)
+    try:
+        assert answers(port) and start.take(tmp_path) == f"http://127.0.0.1:{port}/"
+        app.send_signal(signal.SIGSTOP)
+        monkeypatch.setattr(start, "answers", lambda *_: False)
+        with start.take(tmp_path):
+            assert app.wait(5) == -signal.SIGKILL
+    finally:
+        app.kill()
