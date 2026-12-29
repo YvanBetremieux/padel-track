@@ -56,21 +56,20 @@ export function scoring(point, score, names, set) {
 }
 
 /** Ce qu'il faut encore demander pour connaître le score : d'abord qui gagne chaque jeu. `ask` commence les questions. */
-export function questions(score, { ask, main }) {
+export function questions(score, ask) {
   const { games, points } = score.ask, total = score.games.length;
   if (!games.length && !points.length) return null;
-  const known = total - games.length;
   return h('div', { class: 'stack small', style: { gap: '6px' } },
     games.length > 0
-      ? h('p', {}, `Il me manque le gagnant de ${games.length} jeu${games.length > 1 ? 'x' : ''}. Une question par jeu suffit : qui gagne son dernier point ?`)
-      : h('p', { class: 'muted' }, `${total ? `${known > 1 ? `Les ${known} jeux ont` : 'Le jeu a'} leur gagnant. `.replace('Le jeu a leur', 'Le jeu a son') : ''}${points.length} point${s(points.length)} reste${points.length > 1 ? 'nt' : ''} incertain${s(points.length)}.`),
-    h('div', {}, h('button', { class: main && games.length ? 'main' : '', onclick: ask }, games.length ? `Répondre à ${games.length} question${s(games.length)}` : 'Lever les doutes')));
+      ? h('p', {}, `J’hésite sur le gagnant de ${games.length} jeu${games.length > 1 ? 'x' : ''} sur ${total}. Une question par jeu suffit : qui gagne son dernier point ?`)
+      : h('p', { class: 'muted' }, `${total > 1 ? `Les ${total} jeux ont leur gagnant. ` : total ? 'Le jeu a son gagnant. ' : ''}Dans les jeux, ${points.length} point${s(points.length)} reste${points.length > 1 ? 'nt' : ''} incertain${s(points.length)}.`),
+    h('div', {}, h('button', { class: games.length ? 'main' : '', onclick: ask }, games.length ? `Répondre à ${games.length} question${s(games.length)}` : 'Lever les doutes')));
 }
 
 let unfolded = false; // la liste reste ouverte quand on en corrige plusieurs à la suite
 
 /** Ce qui cloche, en mots, et où. `add` et `nothing` répondent à un point qui semble manquer. */
-export function doubts(score, names, { open, add, nothing }) {
+export function doubts(score, names, { open, add, nothing, drop, keep }) {
   const all = score.alerts;
   if (!all.length) return null;
   const by = (a) => (a.winner === null || a.winner === undefined ? '' : `, gagné par ${teams(names)[a.winner]}`);
@@ -79,12 +78,15 @@ export function doubts(score, names, { open, add, nothing }) {
     deux: (a) => `sans doute deux points dans cet extrait${a.winner === null || a.winner === undefined ? '' : `, le premier${by(a).slice(1)}`}`,
     double: () => 'cet extrait répète le précédent, ou n’est pas un point',
     premiere: () => 'le même joueur ressert du même côté juste après : ce n’était peut-être que la première balle',
+    faux: (a) => (a.sure ? 'sans doute pas un point' : 'peut-être pas un point'),
     issue: () => 'le jeu ne tombe pas juste : vérifie qui gagne ce point',
   };
   return h('details', { class: 'small doubts', open: unfolded, ontoggle: (e) => (unfolded = e.target.open) }, h('summary', {}, `${all.length} endroit${s(all.length)} à vérifier pour le score`),
     h('p', { class: 'muted' }, 'Le score en tient déjà compte, mais rien n’est corrigé sans toi.'),
     all.map((a) => h('div', { class: 'doubt' },
       h('button', { class: 'where', title: 'Voir ce moment', onclick: () => open(a) }, h('b', {}, clock(a.t)), h('span', {}, say[a.kind](a))),
+      a.kind === 'faux' && drop && h('div', { class: 'row' },
+        h('button', { onclick: () => drop(a) }, 'Supprimer'), h('button', { onclick: () => keep(a) }, 'C’est un point')),
       a.kind === 'oublie' && h('div', { class: 'row' },
         a.span && h('button', { title: 'Crée l’extrait autour de ce service. Tu n’as plus qu’à le noter.', onclick: () => add(a) }, 'Ajouter ce point'),
         h('button', { title: 'Le score ne comptera pas de point ici.', onclick: () => nothing(a) }, a.span ? 'Ce n’est pas un point' : 'Il ne manque rien ici')))));
@@ -94,6 +96,12 @@ export function doubts(score, names, { open, add, nothing }) {
 export function games(stats, names, setGolden) {
   const { score } = stats, team = teams(names), served = stats.players.filter((p) => p.services);
   if (!score.games.length && !served.length) return null;
+  /** Un gagnant dont on doute n'est pas annoncé comme un fait. */
+  const taker = (g) => {
+    if (g.likely < 0.6) return '?';
+    const lost = g.server && !g.tie && Math.floor((g.server - 1) / 2) !== g.winner;
+    return `${g.likely >= 0.95 ? '' : g.likely >= 0.8 ? 'sans doute ' : 'peut-être '}${team[g.winner]}${lost ? ' (break)' : ''}`;
+  };
   const percent = (part, all) => (all ? `${Math.round((100 * part) / all)} %` : '');
   const rule = score.golden ? 'point en or' : 'avantages';
   return [
@@ -102,11 +110,11 @@ export function games(stats, names, setGolden) {
         h('option', { value: '', selected: score.auto }, `Automatique : ${rule}`),
         h('option', { value: 'av', selected: !score.auto && !score.golden }, 'Avantages'),
         h('option', { value: 'or', selected: !score.auto && score.golden }, 'Point en or'))),
-      h('p', { class: 'muted small' }, score.legible ? 'Compté d’après tes points validés, et contrôlé par les services : l’autre équipe sert dès qu’un jeu est fini.' : 'Compté d’après tes points validés. Sans lire les services, un point oublié ne peut pas être repéré.')),
+      h('p', { class: 'muted small' }, score.legible ? 'Compté d’après tous les extraits, validés ou non, et contrôlé par les services : l’autre équipe sert dès qu’un jeu est fini.' : 'Compté d’après tous les extraits, validés ou non. Sans lire les services, un point oublié ne peut pas être repéré.')),
     score.games.length > 0 && h('div', { class: 'panel scroll' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Au service', 'Jeu gagné par', 'Points joués', 'Jeux'].map((t) => h('th', { scope: 'col' }, t)))),
       h('tbody', {}, score.games.map((g) => h('tr', { style: { '--c': COLORS[g.server ?? 0] || 'transparent' } },
-        h('td', {}, g.server ? names[g.server - 1] : ''), h('td', {}, `${team[g.winner]}${g.server && Math.floor((g.server - 1) / 2) !== g.winner ? ' (break)' : ''}`),
+        h('td', {}, g.server ? names[g.server - 1] : ''), h('td', {}, taker(g)),
         h('td', {}, g.points), h('td', {}, g.sure ? g.games.join(' - ') : '?')))))),
     served.length > 0 && h('div', { class: 'panel scroll' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Au service', 'Points joués', 'Points gagnés', stats.premieres_notees && 'Premières balles passées'].filter(Boolean).map((t) => h('th', { scope: 'col' }, t)))),

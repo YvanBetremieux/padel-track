@@ -153,3 +153,22 @@ def test_the_last_point_of_a_game_tells_who_won_it():
     assert [g["games"] for g in board["games"]] == [g["games"] for g in read(match(GAMES))["games"]]
     assert all(board["points"][i]["chance"] < 0.05 for i in range(last - 8, last - 4))  # quatre points, donc tous
     assert 0.4 < board["points"][0]["chance"] < 0.8  # ici, on ne sait pas lesquels
+    assert min(g["likely"] for g in board["games"]) > 0.95
+    for clip in clips:
+        clip.winner = None
+    blind = read(clips)["games"]
+    assert min(g["likely"] for g in blind) < 0.8 and not any(g["sure"] for g in blind if g["likely"] < 0.95)  # sans réponse, on doute
+
+
+def test_extracts_nobody_checked_count_too():
+    clips = match(GAMES)
+    for clip in clips:
+        clip.checked = False
+    truth = read(match(GAMES))
+    extra = Clip(99, clips[8].end + 3, clips[8].end + 6, serves=[Serve(clips[8].end + 4, 2, 0, 0.1)], checked=False, real=0.4)
+    board = read([*clips[:9], extra, *clips[9:]])
+    assert [g["games"] for g in board["games"]] == [g["games"] for g in truth["games"]]
+    assert not board["points"][99]["counts"] and board["points"][99]["real"] < 0.2 < 0.95 < board["points"][8]["real"]
+    assert [(a["kind"], a["id"], a["sure"]) for a in board["alerts"]] == [("faux", 99, True)]
+    extra.checked = True  # quelqu'un dit que c'en est un : on ne le met plus en doute
+    assert ("faux", 99) not in [(a["kind"], a["id"]) for a in read([*clips[:9], extra, *clips[9:]])["alerts"]]

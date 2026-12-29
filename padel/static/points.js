@@ -104,6 +104,7 @@ export function pointsView(root, video, { refresh, go }) {
       winning(point, video.players, { choose, now: score.points[point.id] }),
       h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, `Encore ${left} question${left > 1 ? 's' : ''}. Z pour revenir sur une réponse.`),
         h('button', { onclick: () => { asking.skipped.add(current); ask(); } }, 'Je ne sais pas'),
+        h('button', { onclick: () => send('delete', { id: point.id }, false).then(() => asking && ask()) }, 'Ce n’est pas un point'),
         h('button', { onclick: () => { asking = null; draw(); } }, 'Arrêter')));
   }
 
@@ -253,8 +254,8 @@ export function pointsView(root, video, { refresh, go }) {
         h('p', { class: 'warn' }, `${aside.count > 1 ? `${aside.count} points validés ne comptent plus` : '1 point validé ne compte plus'} : le début du match est réglé à ${clock(video.match_start)}.`),
         h('div', {}, h('button', { onclick: () => begin.save(aside.back) }, aside.count > 1 ? 'Les reprendre' : 'Le reprendre'))),
       score && scoring(point, score, names, (change) => send('set', { id: point.id, ...change })),
-      score && !asking && questions(score, { ask: startAsking, main: !points.some((p) => p.status === 'propose') }),
-      score && doubts(score, names, { open: visit, add: (a) => send('add', { at: a.span[0], end: a.span[1] }), nothing: (a) => send('nothing', { at: a.t }, false) }),
+      score && !asking && questions(score, startAsking),
+      score && doubts(score, names, { open: visit, add: (a) => send('add', { at: a.span[0], end: a.span[1] }), nothing: (a) => send('nothing', { at: a.t }, false), drop: (a) => send('delete', { id: a.id }, false), keep: (a) => send('set', { id: a.id }, false) }),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
     fill(list, ...points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
       h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)),

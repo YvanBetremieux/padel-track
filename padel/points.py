@@ -548,11 +548,20 @@ def hints(c: sqlite3.Connection, video_id: int, points: list[dict]) -> dict[int,
     return {i: {"loser": team, "how": how, "chance": sure[how] if team else 1 - sure[how]} for i, (team, how) in lost.items()}
 
 
+def _real(read: list[serves.Point], legible: bool) -> float:
+    """Probabilité qu'un extrait que personne n'a vérifié soit bien un point.
+
+    Sur trois matchs vérifiés : un service à la fois mal lu et aussitôt fini, 2 fois sur 7 ; les autres, 263 fois sur 267.
+    """
+    if not legible:
+        return 0.95
+    return 0.8 if not read else 0.4 if read[-1].force < 1.25 and read[-1].end - read[-1].start < 3 else 0.97
+
+
 def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
     """Serveur et score avant chaque point, jeux joués, et endroits où le compte ne tombe pas juste."""
     points, seen = played(c, video_id, "propose", "valide"), services(c, video_id)
     told = hints(c, video_id, points)
-    last = max((i for i, p in enumerate(points) if p["status"] == "valide"), default=-1)
 
     def serve(k: int, point: dict) -> score.Serve:
         found, side = seen[k]
@@ -570,41 +579,41 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
             read = [*read[:-1], score.Serve(p["start"], p["player"], side)]
         clips.append(score.Clip(p["id"], p["start"], p["end"], winner(p), p["server"], p["score"], read, fault,
                                 p["status"] == "valide" or bool(p["manual"]),
-                                told.get(p["id"], {}).get("chance", 0.5)))  # fmt: skip
-    limit = points[last]["end"] if last >= 0 else 0
+                                told.get(p["id"], {}).get("chance", 0.5), _real([seen[k][0] for k in mine], bool(seen))))  # fmt: skip
+    limit = points[-1]["end"] if points else 0
     loose = [serve(k, min(points, key=lambda p: abs(p["start"] - seen[k][0].start))) for k in free if seen[k][0].start < limit]
     video = get_video(c, video_id)
     golden, nothing = video["golden"], [p["start"] for p in load(c, video_id, "rien")]
-    board = score.read(clips[: last + 1], loose, None if golden is None else bool(golden), nothing)
+    board = score.read(clips, loose, None if golden is None else bool(golden), nothing)
     for alert in board["alerts"]:
         if alert["kind"] == "oublie":
             alert["span"] = _forgotten(c, video, points, [seen[k][0] for k in free], alert["t"])
-    # Le prochain point à valider a déjà un score. Ensuite, on ne sait que ce qui se lit : le serveur.
-    for rank, clip in enumerate(clips[last + 1 :]):
-        read = clip.server or (clip.serves[-1].player if clip.serves else None)
-        now = board["now"] if rank == 0 else None
-        if now and not clip.score and (not now["server"] or not read or read == now["server"]):
-            board["points"][clip.id] = {**now, "server": now["server"] or read, "sure_server": True, "game": len(board["games"])}
-        else:
-            board["points"][clip.id] = {"server": read, "sure_server": True, "call": None}
     by_id = {p["id"]: p for p in points}
     for game in board["games"]:
         game["start"] = by_id[game["clips"][0]]["start"] if game["clips"] else None
     for i, now in board["points"].items():
         hint = told.get(i)
         now["ball"] = hint and {"loser": hint["loser"], "how": hint["how"]}
-        now.setdefault("chance", hint["chance"] if hint else 0.5)
     return {**board, "ask": _questions(board, by_id), "auto": golden is None, "legible": bool(seen)}
 
 
 def _questions(board: dict, points: dict[int, dict]) -> dict[str, list[int]]:
-    """Points dont il faut demander le gagnant : le dernier de chaque jeu, qui dit qui gagne le jeu, puis les plus incertains."""
-    def open_(i: int) -> bool:
-        return winner(points[i]) is None and points[i]["outcome"] != "double_faute" and bool(board["points"][i].get("counts"))
+    """Points dont il faut demander le gagnant, les plus incertains d'abord : le dernier de chaque jeu, qui dit qui le gagne, puis les autres."""
+    doubt = {
+        i: abs(now["chance"] - 0.5) for i, now in board["points"].items()
+        if winner(points[i]) is None and points[i]["outcome"] != "double_faute" and now["counts"]
+    }  # fmt: skip
+    last = {game["clips"][-1] for game in board["games"] if game["clips"]}
+    return {
+        "games": sorted((i for i, d in doubt.items() if i in last and d < score.CERTAIN - 0.5), key=doubt.get),
+        "points": sorted((i for i, d in doubt.items() if i not in last and d < CLEAR - 0.5), key=doubt.get),
+    }
 
-    games = [i for game in board["games"] for i in game["clips"][-1:] if open_(i)]
-    doubt = {i: abs(now["chance"] - 0.5) for i, now in board["points"].items() if open_(i) and i not in games}
-    return {"games": games, "points": sorted((i for i, d in doubt.items() if d < CLEAR - 0.5), key=doubt.get)}
+
+def counted(c: sqlite3.Connection, video_id: int, board: dict) -> list[dict]:
+    """Points du match : ceux que quelqu'un a validés, et les autres quand le score les prend pour des points."""
+    points = played(c, video_id, "propose", "valide")
+    return [p for p in points if p["status"] == "valide" or p["manual"] or board["points"][p["id"]]["real"] >= 0.5]
 
 
 def _forgotten(c: sqlite3.Connection, video: dict, points: list[dict], free: list, t: float) -> list[float] | None:
@@ -637,11 +646,11 @@ def serving(points: list[dict], board: dict) -> dict[int, dict]:
 
 
 def stats(c: sqlite3.Connection, video_id: int) -> dict:
-    points = played(c, video_id, "valide")
+    board = scoreboard(c, video_id)
+    points = counted(c, video_id, board)
     names = get_video(c, video_id)["players"]
     tracks = get_tracks(video_id)
     moves = movement(tracks, points) if tracks and points else None
-    board = scoreboard(c, video_id)
     served = serving(points, board)
     players, teams = [], [sum(winner(p) == team for p in points) for team in (0, 1)]
     for n in range(1, 5):
@@ -658,7 +667,7 @@ def stats(c: sqlite3.Connection, video_id: int) -> dict:
         "players": players,
         "teams": teams,
         "points": len(points),
-        "a_valider": len(played(c, video_id, "propose")),
+        "a_valider": sum(p["status"] == "propose" for p in points),
         "sans_gagnant": sum(winner(p) is None for p in points),
         "sans_issue": sum(not (p["player"] and p["outcome"]) for p in points),
         "premieres_ratees": sum(second_ball(p) for p in points),

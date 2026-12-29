@@ -775,10 +775,11 @@ def points_csv(video_id: int):
     out = io.StringIO()
     # Point-virgule et BOM : s'ouvre directement dans Numbers et Excel en français.
     sheet = csv.writer(out, delimiter=";")
-    sheet.writerow(["numero", "debut_s", "fin_s", "duree_s", "joueur", "issue", "provoquee_par", "premiere_balle_ratee", "serveur", "jeux_avant", "score_avant", "gagne_par"])
+    sheet.writerow(["numero", "debut_s", "fin_s", "duree_s", "joueur", "issue", "provoquee_par", "premiere_balle_ratee", "serveur", "jeux_avant", "score_avant", "gagne_par", "verifie"])
     with db() as c:
-        names, board = find(c, video_id)["players"], pts.scoreboard(c, video_id)["points"]
-        for i, p in enumerate(pts.played(c, video_id, "valide"), 1):
+        names, score = find(c, video_id)["players"], pts.scoreboard(c, video_id)
+        board = score["points"]
+        for i, p in enumerate(pts.counted(c, video_id, score), 1):
             times = [f"{v:.2f}".replace(".", ",") for v in (p["start"], p["end"], p["end"] - p["start"])]
             name, forced_by = (names[p[key] - 1] if p[key] else "" for key in ("player", "forced_by"))
             now = board[p["id"]]
@@ -786,7 +787,8 @@ def points_csv(video_id: int):
             # Une espace : sinon un tableur prend « 3-2 » pour une date.
             games, call = (" - ".join(map(str, x)) for x in (now["games"], now["call"]))
             sheet.writerow([i, *times, name, pts.OUTCOMES.get(p["outcome"], ""), forced_by, "oui" if pts.second_ball(p) else "",
-                            server, games if now["sure_games"] else "", call if now["sure"] else "", "" if (won := pts.winner(p)) is None else " et ".join(names[2 * won : 2 * won + 2])])  # fmt: skip
+                            server, games if now["sure_games"] else "", call if now["sure"] else "", "" if (won := pts.winner(p)) is None else " et ".join(names[2 * won : 2 * won + 2]),
+                            "oui" if p["status"] == "valide" else "non"])  # fmt: skip
     headers = {"Content-Disposition": f'attachment; filename="points-{video_id}.csv"'}
     return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
 
