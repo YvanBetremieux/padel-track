@@ -3,11 +3,11 @@ import { api, attempt, clock, fill, h, LET, nextPoints, number, toast } from './
 import { ballPanel } from './ball.js';
 import { clipBar, controls, matchLine, matchStart, Player } from './player.js';
 import { board, called, doubts, gameTitle, questions, recap } from './score.js';
-import { forcers, pressed, replayed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
+import { blamed, forcers, pressed, replayed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
 
 export function pointsView(root, video, { refresh, go }) {
   const player = new Player(video);
-  let points = [], quality = null, score = null, canUndo = false, ball = null, winners = null, sensitivity = 0, margins = null, learning = null, rhythm = null, aside = null, current = null, busy = false;
+  let points = [], quality = null, score = null, canUndo = false, ball = null, winners = null, faults = null, sensitivity = 0, margins = null, learning = null, rhythm = null, aside = null, current = null, busy = false;
 
   const list = h('div', { class: 'panel list' });
   const panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' }), match = h('div');
@@ -91,7 +91,7 @@ export function pointsView(root, video, { refresh, go }) {
     longer: () => tooShort(),
     choice: (a, choose) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
   });
-  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning, aside, winners } = data); check.set(score); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length, winners); draw(); };
+  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning, aside, winners, faults } = data); check.set(score); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length, winners, faults); draw(); };
 
   // Un clip coupé trop tôt ne dit pas qui gagne : on l'allonge, d'un côté ou de l'autre, sans quitter la question.
   const MORE = 3; // secondes ajoutées à chaque fois
@@ -208,6 +208,8 @@ export function pointsView(root, video, { refresh, go }) {
     if (waiting && key === 'winner' && winner(p) === value) return answered(); // déjà noté, par exemple dans le clip réuni : c'est confirmé
     const body = { id: p.id, [key]: p[key] === value ? null : value };
     if (body.outcome === 'double_faute' && !p.player && now?.server && now.sure_server) body.player = now.server; // c'est lui qui la commet
+    const guess = body.outcome && !waiting && !check.on && blamed(p, now, video.players, key, value);
+    if (guess) body.player = guess;
     if (key === 'winner' && winner(p) === value) { if (p.player && p.outcome) return; body.winner = null; }
     send('set', body).then(() => {
       if (!waiting || !asking || current !== p.id || (winner(find(p.id)) === null && find(p.id)?.outcome !== LET)) return;
@@ -372,11 +374,11 @@ export function pointsView(root, video, { refresh, go }) {
     shown = now;
     if (first) return;
     const [data, pace] = await Promise.all([api(`videos/${video.id}/points`), api(`videos/${video.id}/rythme`)]);
-    ({ ball, winners, score } = data);
+    ({ ball, winners, faults, score } = data);
     check.set(score);
     rhythm = pace;
     player.balls.clear();
-    tracking.draw(ball, points.length, winners);
+    tracking.draw(ball, points.length, winners, faults);
     draw();
     clip.show(find(current), rhythm);
   });
@@ -385,7 +387,7 @@ export function pointsView(root, video, { refresh, go }) {
   start();
   return {
     update: (_, finished) => {
-      if (changed()) { drawFollowing(); tracking.draw(ball, points.length, winners); }
+      if (changed()) { drawFollowing(); tracking.draw(ball, points.length, winners, faults); }
       follow();
       stale ||= finished.includes('analyse') || video.points.propose + video.points.valide !== points.length;
       if (stale) arrive();

@@ -618,13 +618,17 @@ def review(c, video_id: int) -> dict:
     known = pts.learned(c, sound)
     points = pts.played(c, video_id, "propose", "valide")
     spans, rest = ball.todo(c, video, points, pts.seen(c, video_id))
+    score, (weights, faults) = pts.scoreboard(c, video_id), pts.faults(c)
+    for i, players in pts.culprits(c, video_id, points, weights).items():
+        score["points"][i]["faults"] = players
     return {
         "points": points,
         "ball": {"left": len(spans), "seconds": round(ball.length(spans, rest), 1)},  # points, et vidéo, à lire
         "aside": pts.aside(c, video_id),
         "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
         "quality": pts.quality(c, video_id),
-        "score": pts.scoreboard(c, video_id),
+        "score": score,
+        "faults": faults,  # fautes notées : données au bon joueur, à l'autre
         "winners": [sum(n) for n in zip(*pts.reliable(c).values())],  # d'après la balle seule : justes, faux
         "sensitivity": video["sensitivity"],
         "margins": {"before": before, "after": after, "sound": sound},

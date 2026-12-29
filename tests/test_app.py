@@ -271,6 +271,30 @@ def test_questions_start_with_the_games(client, clip, monkeypatch):
     assert client.get(f"{url}/points").json()["score"]["ask"]["games"] == []
 
 
+def test_a_fault_is_given_to_one_of_the_losers(client, clip, monkeypatch):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}/points"
+    assert "faults" not in next(iter(client.get(url).json()["score"]["points"].values()))  # sans la balle, rien à proposer
+    clue = np.array([[2.0, 0, 0], [-2.0, 0, 0]])  # côté proche : la première place ; côté opposé : la seconde
+    monkeypatch.setattr(pts, "clues", lambda c, video_id, points: {p["id"]: clue for p in points})
+    with store.db() as c:
+        c.execute("UPDATE videos SET camera = '[1, 0, 0, 0, 0, 0, 0, 5, -4, 3]' WHERE id = ?", [video_id])
+    data = client.get(url).json()
+    point = data["points"][0]
+    slots, two = players_of(point), data["score"]["points"][str(point["id"])]["faults"]
+    assert [player for player, _ in two] == sorted([slots[0], slots[3]]) and all(chance > 0.7 for _, chance in two)
+    assert data["faults"] == [0, 0]
+    # Les fautes notées contrôlent ces propositions : la première était juste, la seconde fausse.
+    client.post(f"{url}/set", json={"id": point["id"], "player": slots[0], "outcome": "directe"})
+    other = data["points"][1]
+    data = client.post(f"{url}/set", json={"id": other["id"], "player": players_of(other)[1], "outcome": "provoquee"}).json()
+    assert data["faults"] == [1, 1]
+    # À partir de quelques dizaines de fautes, ce sont elles qui règlent les indices.
+    monkeypatch.setattr("padel.blame.ENOUGH", 2)
+    with store.db() as c:
+        assert not np.allclose(pts.faults(c)[0], pts.blame.WEIGHTS)
+
+
 def test_a_forced_error_names_who_forced_it(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"

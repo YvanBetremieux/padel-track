@@ -36,6 +36,20 @@ export function proposal(point, now, names) {
   return { team, text: [`${say} ${who[team]} : `, now.ball && now.ball.loser !== team ? why : 'c’est ce qui va le mieux avec le score.'] };
 }
 
+/** En cas de faute, celui des deux qui l'a sans doute faite. Il faut d'abord savoir, ou proposer, quelle équipe perd. */
+export function culprit(point, now, names) {
+  if (!point || !now?.faults || point.player || ['gagnant', 'double_faute', LET].includes(point.outcome)) return null;
+  const won = winner(point) ?? proposal(point, now, names)?.team ?? null;
+  if (won === null) return null;
+  const [player, chance] = now.faults[1 - won], pair = won ? names.slice(0, 2) : names.slice(2);
+  const say = chance < 0.6 ? `j’hésite entre ${pair.join(' et ')}` : `${chance >= 0.8 ? 'je propose' : 'peut-être'} ${names[player - 1]}`;
+  if (point.outcome) return { player: chance < 0.6 ? null : player, text: `De qui ? ${say[0].toUpperCase()}${say.slice(1)}.` };
+  return chance < 0.6 ? { player: null, text: `Si c’est une faute, ${say}.` } : { player, text: `Si c’est une faute, ${say} : D ou P la note avec son nom.` };
+}
+
+/** Le joueur proposé, à noter avec l'issue quand on dit que c'est une faute sans dire de qui. */
+export const blamed = (point, now, names, key, value) => (key === 'outcome' && ['directe', 'provoquee'].includes(value) && culprit(point, now, names)?.player) || null;
+
 /** Ce que fait cette touche si elle désigne un joueur, une issue ou un provoqueur. */
 export function verdictKey({ digit, key }, { choose, force, fault }) {
   if (key === 'b') return fault;
@@ -57,12 +71,14 @@ export function winning(point, names, { off = !point, choose, now = null }) {
 }
 
 export function verdict(point, names, { off = !point, choose, fault, now = null }) {
+  const guess = culprit(point, now, names);
   return [
     h('span', { class: 'small' }, 'Qui gagne le point ?'),
     winning(point, names, { off, choose, now }),
     h('span', { class: 'muted small', style: { marginTop: '4px' } }, 'Pour les stats, si tu veux : qui joue la dernière balle ? Pour une faute, celui qui la rate ; pour une double faute, le serveur.'),
-    h('div', { class: 'choices' }, names.map((name, i) => h('button', { disabled: off, style: { '--c': COLORS[i + 1] }, 'aria-pressed': String(point?.player === i + 1), onclick: () => choose('player', i + 1) },
+    h('div', { class: 'choices' }, names.map((name, i) => h('button', { disabled: off, class: guess?.player === i + 1 ? 'guess' : '', style: { '--c': COLORS[i + 1] }, 'aria-pressed': String(point?.player === i + 1), onclick: () => choose('player', i + 1) },
       h('span', { class: 'who' }, name), h('kbd', {}, i + 1)))),
+    guess && h('span', { class: 'muted small' }, guess.text),
     h('div', { class: 'choices ends' }, Object.entries(OUTCOME_KEYS).map(([key, value]) => h('button', { disabled: off, 'aria-pressed': String(point?.outcome === value), onclick: () => choose('outcome', value) },
       h('span', {}, OUTCOMES[value]), h('kbd', {}, key.toUpperCase())))),
     point?.outcome === 'provoquee' && h('span', { class: 'muted small' }, point.player ? 'Provoquée par quel adversaire ? Facultatif.' : 'Choisis d’abord qui rate la balle, puis qui a provoqué la faute.'),

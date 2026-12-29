@@ -35,11 +35,13 @@ Deux façons de découper un match : laisser le logiciel proposer les points (é
 
 **Qui gagne** : le logiciel propose l'équipe qui gagne chaque point, d'après le dernier trajet de la balle et le score, et dit pourquoi. Tu confirmes d'une touche. Le plus rapide : dès que l'analyse et le suivi de la balle sont finis, clique sur « Répondre », sans rien valider avant. Il ne demande que le dernier point des jeux où il hésite, car celui qui gagne ce point gagne le jeu. Il propose, il ne tranche pas : un gagnant que tu n'as pas confirmé n'entre pas dans les stats. Le joueur et l'issue restent à noter si tu veux les stats par joueur.
 
+**De qui est la faute** : dès que l'équipe qui perd est connue ou proposée, le logiciel propose lequel des deux joueurs a fait la faute, d'après la balle et les frappes. `D` ou `P` note la faute et ce joueur d'un coup ; `1` à `4` le corrige. Il ne sait pas dire si c'était un coup gagnant ou une faute, ni si elle était provoquée : c'est à toi de le voir. À partir de 40 fautes notées, ce sont les tiennes qui règlent ces indices.
+
 | Touche | Action |
 | --- | --- |
 | `T` `Y` | l'équipe qui gagne le point : la première, la seconde |
 | `1` à `4` | joueur qui joue la dernière balle (pour une faute, celui qui la rate) |
-| `G` `D` `P` `S` | coup gagnant, faute directe, faute provoquée, double faute au service |
+| `G` `D` `P` `S` | coup gagnant, faute directe, faute provoquée, double faute au service (`D` et `P` notent aussi le joueur proposé) |
 | `5` `6` | après une faute provoquée : l'adversaire qui l'a provoquée (facultatif) |
 | `B` | première balle de service ratée |
 | `Entrée` | valider et passer au suivant |
@@ -64,6 +66,7 @@ Tes matchs et tout ce que le logiciel produit sont dans `~/Library/Application S
 - `detect.py` : RF-DETR (Apache 2.0), 6 images par seconde, en deux vues : tout le terrain, et un zoom sur le fond
 - `ball.py` : suivi de la balle. Ce qui est plus jaune que le fond et vient de bouger est trié par un petit réseau (52 000 paramètres, `ball.npz`, 0,2 Mo), puis relié en trajectoires. Il a appris sur 16 échanges d'un seul match, vus d'une caméra fixe : sur un terrain ou un éclairage très différent, il peut se tromper davantage
 - `flight.py` : trajets de la balle en 3D, avec une seule caméra. Sa place est retrouvée d'après la taille des joueurs, puis chaque vol d'après la pesanteur. Quand le dernier rebond se voit, le perdant est le bon 3 fois sur 4 (un seul match vérifié) ; quand la balle est perdue de vue avant, c'est pile ou face
+- `blame.py` : lequel des deux joueurs fait la faute, d'après l'endroit où passe et arrive la balle, et la dernière frappe. Le bon joueur 53 fois sur 70 sur un seul match, le gagnant étant connu (au hasard : 35)
 - `tracks.py` : suivi des 4 joueurs, agitation et frappes, identité et changements de côté
 - `serves.py` : découpe en points d'après les services (placement, montée au filet, changement de côté à chaque point, rotation des serveurs) ; si on ne les lit pas bien, la découpe se contente des courses et des frappes. Règles vérifiées sur les deux finales annotées de [PadelTracker100](https://doi.org/10.5281/zenodo.17020011) (CC BY 4.0)
 - `learn.py` : tri des passages en trop et découpe appris des corrections (régressions logistiques), avec contrôle sur des points mis de côté

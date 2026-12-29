@@ -2,7 +2,7 @@
 import { api, attempt, clock, COLORS, fill, h, LET, nameFields, number, toast } from './base.js';
 import { matchLine, Player, sound } from './player.js';
 import { board, called, doubts, gameTitle, recap } from './score.js';
-import { forcers, pressed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
+import { blamed, forcers, pressed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
 
 const REACTION = 0.4; // secondes entre ce qu'on voit et l'appui, à compter à la vitesse de lecture
 const SPEEDS = { pause: ['Entre les points', [1, 1.5, 2, 3, 4], 2], jeu: ['Pendant les points', [0.5, 1, 1.25, 1.5, 2], 1] };
@@ -80,7 +80,8 @@ export function handView(root, video, { refresh, go }) {
     push(async () => {
       const p = find(target), same = key === 'winner' ? winner(p) === value : p?.[key] === value;
       if (!p || (key === 'winner' && same && p.player && p.outcome)) return;
-      accept(await edit('set', { id: p.id, [key]: same ? null : value }));
+      const player = !same && !check.on && blamed(p, score.points[p.id], video.players, key, value);
+      accept(await edit('set', { id: p.id, ...(player && { player }), [key]: same ? null : value }));
       check.follow();
     });
   };

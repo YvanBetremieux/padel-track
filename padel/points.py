@@ -6,7 +6,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from padel import flight, learn, score, serves
+from padel import blame, flight, learn, score, serves
 from padel.store import CUT, db, folder, get_video
 from padel.tracks import (
     OPENING, Activity, Tracks, activity, another, compare, identify, margins, movement, players_of, rallies, widen,
@@ -579,6 +579,60 @@ def hints(c: sqlite3.Connection, video_id: int, points: list[dict]) -> dict[int,
         return {}
     sure = {how: (a + TRUST[how][0]) / (a + b + sum(TRUST[how])) for how, (a, b) in reliable(c).items()}
     return {i: {"loser": team, "how": how, "chance": sure[how] if team else 1 - sure[how]} for i, (team, how) in lost.items()}
+
+
+@lru_cache(maxsize=2)
+def _scene(video_id: int, *_version) -> blame.Scene:
+    with db() as c:
+        return blame.Scene(c, get_video(c, video_id), get_tracks(video_id), np.load(folder(video_id) / "hits.npy"))
+
+
+@lru_cache(maxsize=8192)
+def _clues(start: float, end: float, *version) -> np.ndarray:
+    return _scene(*version).clues(start, end)
+
+
+def clues(c: sqlite3.Connection, video_id: int, points: list[dict]) -> dict[int, np.ndarray]:
+    """Pour chaque point, ce qui désigne l'un ou l'autre des deux joueurs de chaque côté. Vide sans balle, sans son ou sans caméra."""
+    paths = [folder(video_id) / name for name in ("tracks.npz", "hits.npy")]
+    camera = get_video(c, video_id)["camera"]
+    size = c.execute("SELECT count(flights), total(length(flights)), total(length(path)) FROM balls WHERE video_id = ?", [video_id]).fetchone()
+    if not (camera and size[0] and all(p.exists() for p in paths)):
+        return {}
+    version = video_id, camera, tuple(size), *(p.stat().st_mtime_ns for p in paths)
+    return {p["id"]: _clues(p["start"], p["end"], *version) for p in points}
+
+
+def faults(c: sqlite3.Connection) -> tuple[np.ndarray, list[int]]:
+    """Poids des indices, et fautes notées qu'il aurait données au bon joueur sans les avoir apprises : justes, fausses."""
+    seen, first = [], []
+    for row in c.execute("SELECT id FROM videos WHERE copy_of IS NULL AND camera IS NOT NULL ORDER BY id DESC LIMIT ?", [learn.MATCHES]).fetchall():
+        noted = [p for p in played(c, row["id"], "propose", "valide") if p["player"] and p["outcome"] in ("directe", "provoquee")]
+        found = clues(c, row["id"], noted)
+        for p in noted:
+            if p["id"] in found:
+                slot = players_of(p).index(p["player"])
+                seen.append(found[p["id"]][slot // 2])
+                first.append(slot % 2 == 0)
+    if not seen:
+        return blame.WEIGHTS, [0, 0]
+    seen, first, own = np.array(seen), np.array(first), len(seen) >= blame.ENOUGH
+    chance = blame.tried(seen, first) if own else 1 / (1 + np.exp(-seen @ blame.WEIGHTS))
+    right = int(((chance > 0.5) == first).sum())
+    return blame.fit(seen, first) if own else blame.WEIGHTS, [right, len(first) - right]
+
+
+def culprits(c: sqlite3.Connection, video_id: int, points: list[dict], weights: np.ndarray) -> dict[int, list]:
+    """Pour chaque point, si c'est une faute de l'équipe 0, puis si elle est de l'équipe 1 : le joueur probable, et sa chance."""
+    out, found = {}, clues(c, video_id, points)
+    for p in points:
+        if p["id"] not in found:
+            continue
+        who, sides = players_of(p), []
+        for side, chance in enumerate(1 / (1 + np.exp(-found[p["id"]] @ weights))):
+            sides.append([who[2 * side + int(chance < 0.5)], round(float(max(chance, 1 - chance)), 2)])
+        out[p["id"]] = sorted(sides)  # joueurs 1 et 2, puis 3 et 4
+    return out
 
 
 def _real(read: list[serves.Point], legible: bool) -> float:
