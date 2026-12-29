@@ -81,8 +81,8 @@ export function doubts(names, { visit, act, choice, redraw, missing }) {
   const say = {
     oublie: (a) => ['Un point a-t-il été oublié ici ?', `Le compte tombe juste avec un point de plus${by(a)}.${a.span ? '' : ` Si tu le vois, ${missing}.`}`, a.span && ['Oui, l’ajouter', 'add'], [a.span ? 'Non, ce n’est pas un point' : 'Il ne manque rien ici', 'nothing']],
     faux: (a) => ['Est-ce un point ?', a.sure ? 'Je pense que non.' : 'Je ne suis pas sûr.', ['Oui, c’est un point', 'keep'], ['Non, le supprimer', 'drop']],
-    double: () => ['Cet extrait est-il un nouveau point ?', 'Il répète peut-être le précédent. Si c’est un vrai point, passe au suivant.', null, ['Non, le supprimer', 'drop']],
-    premiere: () => ['Est-ce vraiment une double faute ?', 'Le même joueur ressert du même côté juste après : ce n’était peut-être que la première balle.', null, ['Non, supprimer l’extrait', 'drop']],
+    double: () => ['Cet extrait est-il un nouveau point ?', 'Il répète peut-être le précédent.', ['Oui, c’est un nouveau point', 'keep'], ['Non, le supprimer', 'drop']],
+    premiere: () => ['Est-ce vraiment une double faute ?', 'Le même joueur ressert du même côté juste après : ce n’était peut-être que la première balle.', ['Oui, c’en est une', 'keep'], ['Non, supprimer l’extrait', 'drop']],
     deux: (a) => ['Y a-t-il deux points dans cet extrait ?', `Si oui, place la vidéo entre les deux et coupe avec C${a.winner === null || a.winner === undefined ? '' : `. Le premier serait${by(a).slice(1)}`}.`],
     issue: () => ['Qui gagne ce point ?', 'Le jeu ne tombe pas juste avec ce qui est noté.'],
   };
@@ -101,11 +101,11 @@ export function doubts(names, { visit, act, choice, redraw, missing }) {
     set(value) { score = value; if (now) now = open(true).find((a) => id(a) === id(now)) ?? now; },
     follow(undone = false) { if (now && (undone || !open().some((a) => id(a) === id(now)))) show(left()[0]); },
     quit() { if (now) { now = null; all = false; passed = []; } },
-    /** Touches : O pour oui, N pour non, Entrée pour le suivant. */
+    /** Touches : O pour oui, N pour non, Entrée pour le suivant. Sans réponse à donner, O et N ne font rien. */
     key(key) {
       if (!now) return null;
       const [, , yes, no] = say[now.kind](now);
-      return key === 'Enter' ? next : key === 'o' && yes ? answer(yes[1]) : key === 'n' && no ? answer(no[1]) : null;
+      return key === 'Enter' ? next : key === 'o' && yes ? answer(yes[1]) : key === 'n' && no ? answer(no[1]) : key === 'o' || key === 'n' ? () => {} : null;
     },
     /** Dans le résumé : une phrase et un bouton, quel que soit leur nombre. */
     brief() {

@@ -674,6 +674,7 @@ class Edit(BaseModel):
     winner: int | None = None
     forced_by: int | None = None
     first_fault: bool | None = None
+    sure: bool | None = None
     server: int | None = None
     score: Score | None = None
     side: str | None = Field(None, pattern="^(near|far)$")

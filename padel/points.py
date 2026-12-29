@@ -15,7 +15,7 @@ from padel.tracks import (
 OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": "Faute provoquée", "double_faute": "Double faute"}
 FIELDS = (
     "id", "start", "end", "status", "manual", "player", "outcome", "forced_by", "first_fault", "server", "score",
-    "winner", "near_team", "near_swap", "far_swap", "locked",
+    "winner", "sure", "near_team", "near_swap", "far_swap", "locked",
 )  # fmt: skip
 
 
@@ -42,7 +42,7 @@ def played(c: sqlite3.Connection, video_id: int, *statuses: str) -> list[dict]:
 
 def _save(c: sqlite3.Connection, video_id: int, point: dict) -> None:
     row = {"status": "propose", "manual": 0, "player": None, "outcome": None, "forced_by": None, "first_fault": 0,
-           "server": None, "score": None, "winner": None, "near_team": 1, "near_swap": 0, "far_swap": 0, "locked": 0, "id": None, **point}  # fmt: skip
+           "server": None, "score": None, "winner": None, "sure": 0, "near_team": 1, "near_swap": 0, "far_swap": 0, "locked": 0, "id": None, **point}  # fmt: skip
     row["score"] = json.dumps(row["score"]) if row["score"] else None
     marks = ", ".join("?" * (len(FIELDS) + 1))
     c.execute(
@@ -257,7 +257,7 @@ def undo(c: sqlite3.Connection, video_id: int) -> int | None:
         raise BadEdit("Rien à annuler.")
     # Ces champs manquent aux états enregistrés avant leur ajout.
     before, restored = load(c, video_id), [
-        {"forced_by": None, "first_fault": 0, "server": None, "score": None, "winner": None, **p} for p in json.loads(last["points"])
+        {"forced_by": None, "first_fault": 0, "server": None, "score": None, "winner": None, "sure": 0, **p} for p in json.loads(last["points"])
     ]
     c.execute("DELETE FROM points WHERE video_id = ?", [video_id])
     for point in restored:
@@ -307,7 +307,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
 
     if action == "set":
         was = point["start"], point["end"]
-        for key in ("player", "outcome", "forced_by", "first_fault", "server", "score", "winner", "start", "end"):
+        for key in ("player", "outcome", "forced_by", "first_fault", "server", "score", "winner", "sure", "start", "end"):
             if key in body:
                 point[key] = body[key]
         _agree(point, body)
@@ -339,8 +339,8 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
             raise BadEdit("Place la lecture à l'intérieur du point pour le couper.")
         # L'issue est celle de la dernière balle : elle reste sur la seconde partie. Le service, sur la première.
         changed = [
-            {**point, "end": at, "player": None, "outcome": None, "forced_by": None, "winner": None, "status": "propose", "manual": 1},
-            {**point, "id": None, "start": at, "first_fault": 0, "server": None, "score": None, "status": "propose", "manual": 1},
+            {**point, "end": at, "player": None, "outcome": None, "forced_by": None, "winner": None, "sure": 0, "status": "propose", "manual": 1},
+            {**point, "id": None, "start": at, "first_fault": 0, "server": None, "score": None, "sure": 0, "status": "propose", "manual": 1},
         ]
     elif action == "merge":
         if after is None:
@@ -385,6 +385,7 @@ def _known(point: dict) -> None:
     if point.get("server") not in (None, 1, 2, 3, 4):
         raise BadEdit("Serveur inconnu.")
     point["first_fault"] = int(bool(point["first_fault"]))
+    point["sure"] = int(bool(point.get("sure")))
 
 
 def _cut(c: sqlite3.Connection, video_id: int, points: list[dict], body: dict) -> int:
@@ -579,7 +580,7 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
             read = [*read[:-1], score.Serve(p["start"], p["player"], side)]
         clips.append(score.Clip(p["id"], p["start"], p["end"], winner(p), p["server"], p["score"], read, fault,
                                 p["status"] == "valide" or bool(p["manual"]),
-                                told.get(p["id"], {}).get("chance", 0.5), _real([seen[k][0] for k in mine], bool(seen))))  # fmt: skip
+                                told.get(p["id"], {}).get("chance", 0.5), _real([seen[k][0] for k in mine], bool(seen)), bool(p["sure"])))  # fmt: skip
     limit = points[-1]["end"] if points else 0
     loose = [serve(k, min(points, key=lambda p: abs(p["start"] - seen[k][0].start))) for k in free if seen[k][0].start < limit]
     video = get_video(c, video_id)

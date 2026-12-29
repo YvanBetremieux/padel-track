@@ -83,7 +83,7 @@ export function pointsView(root, video, { refresh, go }) {
     visit: (a) => visit(a), redraw: () => draw(), missing: 'place la vidéo à son début et appuie sur A',
     act: (what, a) => ({
       add: () => send('add', { at: a.span[0], end: a.span[1] }, false), nothing: () => send('nothing', { at: a.t }, false),
-      drop: () => send('delete', { id: a.id }, false), keep: () => send('set', { id: a.id }, false),
+      drop: () => send('delete', { id: a.id }, false), keep: () => send('set', { id: a.id, sure: true }, false),
     })[what](),
     choice: (a) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
   });
@@ -92,7 +92,7 @@ export function pointsView(root, video, { refresh, go }) {
   /** Les questions en cours : points passés, et combien ont eu leur réponse. */
   let asking = null;
   const asked = () => [...score.ask.games, ...(asking?.games ? [] : score.ask.points)].filter((id) => !asking?.skipped.has(id));
-  /** Passe à la question suivante, à la fin du point : c'est là que tout se joue. */
+  /** Passe à la question suivante : le point se lit depuis son début. */
   function ask() {
     const next = find(asked()[0]);
     if (!next) {
@@ -102,7 +102,6 @@ export function pointsView(root, video, { refresh, go }) {
       return draw();
     }
     open(next);
-    player.seek(Math.max(next.start, next.end - 6));
   }
   const startAsking = () => { asking = { skipped: new Set(), answered: 0, games: score.ask.games.length > 0 }; ask(); };
   function question(point) {
@@ -216,7 +215,9 @@ export function pointsView(root, video, { refresh, go }) {
   };
   const keys = (e) => {
     const hit = pressed(e), key = hit?.key;
-    const action = hit && (check.key(key) ?? verdictKey(hit, { choose, force, fault }) ?? ACTIONS[key]);
+    // Pendant une question, les bornes du point sont cachées : leurs touches ne les changent pas en douce.
+    const cut = edges.hidden && ['i', 'o', 'l', 'r'].includes(key);
+    const action = hit && (check.key(key) ?? verdictKey(hit, { choose, force, fault }) ?? (cut ? null : ACTIONS[key]));
     if (!action || (e.repeat && !key.startsWith('Arrow'))) return;
     e.preventDefault();
     if (document.activeElement !== document.body) document.activeElement.blur(); // sinon Espace réactive le dernier bouton cliqué

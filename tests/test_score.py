@@ -77,6 +77,9 @@ def test_the_same_point_twice():
     clips.insert(9, Clip(99, clips[8].end - 3, clips[8].end + 3, clips[8].winner))
     board = read(clips)
     assert [(a["kind"], a["id"]) for a in board["alerts"]] == [("double", 99)] and not board["points"][99]["counts"]
+    clips[9].sure = True  # « Oui, c'est un nouveau point » : on ne le redemande pas
+    board = read(clips)
+    assert board["points"][99]["counts"] and 99 not in [a["id"] for a in board["alerts"]]
 
 
 def test_a_wrong_winner_is_doubted_never_changed():
@@ -95,6 +98,8 @@ def test_a_missed_first_ball_is_not_a_double_fault():
     board = read(clips)
     assert [(a["kind"], a["id"]) for a in board["alerts"]] == [("premiere", 99)]
     assert [g["games"] for g in board["games"]] == [g["games"] for g in truth["games"]]
+    early.sure = True
+    assert "premiere" not in [a["kind"] for a in read(clips)["alerts"]]
 
 
 def test_an_unknown_winner_is_worked_out():

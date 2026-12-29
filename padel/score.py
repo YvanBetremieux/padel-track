@@ -39,6 +39,7 @@ class Clip:
 
     `fault` : double faute, donc perdue par le serveur. `checked` : quelqu'un a vérifié que c'est bien un point.
     Sinon, `real` est la probabilité que c'en soit un. `chance` : probabilité que l'équipe 0 le gagne, d'après la balle.
+    `sure` : quelqu'un a répondu que c'est un vrai point, et un nouveau.
     """
 
     id: int
@@ -52,6 +53,7 @@ class Clip:
     checked: bool = True
     chance: float = 0.5
     real: float = 0.95
+    sure: bool = False
 
 
 @dataclass
@@ -127,7 +129,7 @@ def _slots(clips: list[Clip], loose: list[Serve], nothing: list[float] = ()) -> 
         there, gone = 0.0, TWICE if twice else FALSE if clip.fault else SKIPPED
         if not clip.checked:
             there, gone = -log(clip.real), min(gone, -log(1 - clip.real))
-        if clip.score or clip.server:  # quelqu'un en a donné le score ou le serveur : c'est un point
+        if clip.sure or clip.score or clip.server:  # quelqu'un l'a dit, ou en a donné le score ou le serveur : c'est un point
             gone = 1e6
         out.append(_Slot(clip, clip.start, there, gone, clip.winner, main, clip.server, clip.score, clip.fault))
         last = clip

@@ -192,6 +192,24 @@ def test_the_winner_can_be_told_in_one_click(client, clip):
     assert client.post(f"{url}/points/undo", json={}).json()["points"][0]["winner"] == 0
 
 
+def test_an_extract_confirmed_as_a_point_stays_confirmed(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}/points"
+    first = client.get(url).json()["points"][0]
+
+    def sure():
+        return [p["sure"] for p in client.get(url).json()["points"][:2]]
+
+    assert sure() == [0, 0]
+    client.post(f"{url}/set", json={"id": first["id"], "sure": True})
+    client.post(f"{url}/set", json={"id": first["id"], "winner": 1})
+    assert sure() == [1, 0]
+    client.post(f"{url}/split", json={"id": first["id"], "at": (first["start"] + first["end"]) / 2})
+    assert sure() == [0, 0]  # coupé en deux : la réponse ne vaut plus
+    client.post(f"{url}/undo", json={})
+    assert sure() == [1, 0]
+
+
 def test_questions_start_with_the_games(client, clip, monkeypatch):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"

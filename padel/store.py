@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS points (
     forced_by INTEGER,                       -- adversaire qui a provoqué la faute, si on l'a dit
     first_fault INTEGER NOT NULL DEFAULT 0,  -- première balle de service ratée
     server INTEGER, score TEXT,              -- serveur, et score avant ce point, quand on les a corrigés
+    sure INTEGER NOT NULL DEFAULT 0,         -- quelqu'un a confirmé que c'est bien un point, et pas le précédent en double
     near_team INTEGER NOT NULL DEFAULT 1, near_swap INTEGER NOT NULL DEFAULT 0,
     far_swap INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0
 );
@@ -140,6 +141,7 @@ def setup() -> bool:
             ("videos", "camera", "TEXT"),
             ("balls", "flights", "TEXT"),
             ("points", "winner", "INTEGER"),
+            ("points", "sure", "INTEGER NOT NULL DEFAULT 0"),
         ]:
             if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
