@@ -64,6 +64,9 @@ def test_follows_the_ball_and_nothing_else(film):
     assert len(set(t)) == len(t) and np.all(np.diff(t) > 0)
     assert len(path) > 0.8 * GONE * FPS and np.median(gap) < 2 and np.mean(gap < 6) > 0.95
     assert t.max() < GONE + 0.05 and eye.count == 100 and eye.note == ""
+    # Tout ce qui pouvait être la balle est gardé, avec les mêmes instants et les mêmes positions.
+    seen = [min(np.abs(eye.spots[:, :3] - [at, x, y]).max(1)) < 0.2 for at, x, y, sure in path if sure]
+    assert all(seen) and ball.unpack(ball.pack(eye.spots)).tolist() == eye.spots.tolist()
 
 
 def test_a_part_of_the_video_gives_the_same_ball(film):
@@ -98,6 +101,36 @@ def test_no_candidate_gives_no_path():
     assert ball.link(np.arange(9) * 0.04, np.empty(0, int), np.empty((0, 2)), np.empty(0)) == []
 
 
+def test_the_chip_is_used_only_when_it_is_right(monkeypatch):
+    """Deux façons de calculer sur la puce : la rapide, puis la précise. Le processeur seulement si les deux se trompent."""
+    def fake(wrong):
+        def load(self, device, kind):
+            self.device, self.kind = device, kind
+            return np.full((8, 4), 5.0 if device != "cpu" and str(kind) in wrong else 1.0)
+        monkeypatch.setattr(ball.Ball, "_load", load)
+        eye = ball.Ball((0, 0, *SIZE), "mps")
+        return eye.device, str(eye.kind), bool(eye.note)
+
+    half, full = "torch.float16", "torch.float32"
+    assert fake([]) == ("mps", half, False)
+    assert fake([half]) == ("mps", full, False)
+    assert fake([half, full]) == ("cpu", full, True)
+
+
+def test_what_does_not_move_is_not_the_ball():
+    """Une balle posée ou une lumière reste sur place avant et après ; en l'air, même tout en haut, une balle avance."""
+    times, rng = np.arange(60) * 0.04, np.random.default_rng(2)
+    rows = [(i, 500 + 2 * i, 100 + 0.12 * (i - 30) ** 2) for i in range(60)]  # une cloche, vue de loin
+    rows += [(i, *(np.array([200, 300]) + rng.normal(0, 0.4, 2))) for i in range(60) if i % 6]  # posée, parfois cachée
+    rows += [(i, 700, 80) for i in (3, 25, 26, 50)]  # des reflets, trop rares pour en juger
+    data = np.array(sorted(rows))
+    out = ball.resting(times, data[:, 0].astype(int), data[:, 1:])
+    lying = np.abs(data[:, 1:] - [200, 300]).max(1) < 5
+    assert out[lying].mean() > 0.9 and not out[~lying].any()  # à peine apparue, elle garde le bénéfice du doute
+    assert not ball.resting(times, np.empty(0, int), np.empty((0, 2))).any()
+    assert not ball.resting(times[:5], np.arange(5), np.tile([200.0, 300], (5, 1))).any()  # trop court pour savoir
+
+
 def test_only_what_is_missing_is_searched(client, clip):  # noqa: F811
     video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
     points = [{"start": 2.0, "end": 5.0}, {"start": 6.0, "end": 9.0}]
@@ -128,6 +161,38 @@ def test_what_lies_between_points_is_cut_in_pieces(client, clip):  # noqa: F811
         assert ball.between(c, video_id, 10, 80) == []
 
 
+def test_a_better_network_looks_again(client, clip, monkeypatch):  # noqa: F811
+    """Ce qu'un ancien réseau a suivi est refait tout seul, une seule fois pour les matchs qui montrent la même vidéo."""
+    video_id, seen = analysed(client, clip), [(5.0, 1.0, 2.0, True)]
+    wait(client, video_id)
+    with store.db() as c:
+        c.execute("DELETE FROM balls")
+        ball.keep(c, video_id, 0, 9, seen)
+        c.execute("UPDATE balls SET model = 1, flights = '[]'")
+        # Un point que l'ancien réseau avait regardé d'un bout à l'autre.
+        assert ball.missing(c, video_id, [{"start": 2.0, "end": 6.0}], 12) == [(0.5, 7.5)]
+        assert ball.between(c, video_id, 0, 9) == [(0, 9)]
+    copy, left = (client.post(f"/api/videos/{video_id}/recommencer").json()["id"] for _ in range(2))
+    with store.db() as c:
+        c.execute("UPDATE videos SET ball = 0 WHERE id = ?", [left])  # abandonnée dans celui-là
+        c.execute("DELETE FROM jobs")
+    assert client.get(f"/api/videos/{copy}/points").json()["ball"]["again"]
+    asked = []
+    monkeypatch.setattr("padel.app.add_job", lambda c, video_id, kind: asked.append((video_id, kind)))
+    monkeypatch.setattr(runner, "start", lambda: None)
+    with client:  # le logiciel redémarre, mis à jour
+        assert sorted(asked) == [(video_id, "balle"), (copy, "balle")]
+    with store.db() as c:
+        ball.keep(c, copy, 0, 6, [(5.5, 7.0, 8.0, True)])
+        for one, path, known in ((video_id, 5.5, [(0, 6)]), (copy, 5.5, [(0, 6)]), (left, 5.0, [])):
+            assert [p[0] for p in ball.followed(c, one)] == [path] and ball.done(c, one) == known
+            assert ball.between(c, one, 0, 9) == ([(6, 9)] if known else [(0, 9)])
+        ball.keep(c, copy, 6, 9, [])
+        ball.keep(c, copy, 2, 3, [(2.5, 0.0, 0.0, True)])  # tout y est à jour : chacun chez soi
+        assert len(ball.followed(c, copy)) == 2 and len(ball.followed(c, video_id)) == 1
+    assert not client.get(f"/api/videos/{copy}/points").json()["ball"]["again"]
+
+
 def match(client, film) -> str:  # noqa: F811
     """La petite vidéo, « analysée » de 0,4 à 3,5 s, avec deux points."""
     video_id = client.post("/api/videos", json={"path": str(film)}).json()["id"]
@@ -152,7 +217,7 @@ def test_the_ball_is_followed_in_points_and_between(client, film):  # noqa: F811
     assert client.post(f"{url}/balle").status_code == client.post(f"{url}/balle").status_code == 200
     assert len(jobs_of(client, url)) == 1  # une seule à la fois
     wait(client, url.split("/")[-1])
-    assert client.get(f"{url}/points").json()["ball"] == {"left": 0, "seconds": 0}
+    assert client.get(f"{url}/points").json()["ball"] == {"left": 0, "seconds": 0, "again": False}
     (job,) = jobs_of(client, url)
     assert job["result"]["points"] == 2 and job["result"]["vitesse"] > 0
     with store.db() as c:  # aucun joueur dans cette vidéo : pas de caméra, donc pas de vols, et rien à refaire
@@ -231,11 +296,13 @@ def test_the_ball_follows_into_the_measures_and_a_new_try(client, clip):  # noqa
     video_id = analysed(client, clip)
     wait(client, video_id)
     with store.db() as c:
-        ball.keep(c, video_id, 5, 9, [(5.04, 612.5, 88.0, True), (5.08, 640.0, 90.5, False)])
+        ball.keep(c, video_id, 4, 9, [(5.04, 612.5, 88.0, True), (5.08, 640.0, 90.5, False)], np.array([[4.5, 3, 2, 0], [5.04, 612.5, 88, 1.5]]))
+        ball.keep(c, video_id, 4, 5, [])  # une partie refaite : le reste garde ce qu'il avait
     bundle = zipfile.ZipFile(io.BytesIO(client.get("/api/mesures.zip").content))
     with np.load(io.BytesIO(bundle.read(f"match-{video_id}/ball.npz"))) as data:
         assert np.allclose(data["path"], [[5.04, 612.5, 88, 1], [5.08, 640, 90.5, 0]])
-    assert json.loads(bundle.read(f"match-{video_id}/match.json"))["ball"] == [[5, 9]]
+        assert np.allclose(data["spots"].T, [[5.04, 612.5, 88, 1.5]])
+    assert json.loads(bundle.read(f"match-{video_id}/match.json"))["ball"] == [[4, 5], [5, 9]]
     copy = client.post(f"/api/videos/{video_id}/recommencer").json()["id"]
     path = "/api/videos/{}/balle?start=0&end=20"
     assert client.get(path.format(copy)).json() == client.get(path.format(video_id)).json() != []

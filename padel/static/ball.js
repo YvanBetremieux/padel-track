@@ -15,19 +15,20 @@ export function ballPanel(video, { refresh }) {
     await refresh();
   });
 
-  /** `ball` : points et secondes de vidéo où elle reste à suivre ; `total` : nombre de points ; `winners` : fois où elle disait juste, et faux ; `faults` : pareil pour le joueur qui fait la faute. */
+  /** `ball` : points et secondes de vidéo où elle reste à suivre, `again` si c'est pour remplacer un ancien suivi ; `total` : nombre de points ; `winners` : fois où elle disait juste, et faux ; `faults` : pareil pour le joueur qui fait la faute. */
   function draw(ball, total, winners, faults) {
     el.hidden = !ball || !total;
     if (el.hidden) return;
     const job = activeJob(video, 'balle'), result = video.jobs.find((j) => j.kind === 'balle' && j.status === 'fini')?.result;
     const done = total - ball.left, points = `${total} point${total > 1 ? 's' : ''}`, waits = job?.status === 'attente';
     fill(el, h('h3', {}, 'Balle'),
+      ball.again && ball.left > 0 && h('p', { class: 'small' }, 'Cette version voit mieux la balle : elle la suit de nouveau dans ce match. Ce que tu as noté ne change pas, seules les propositions peuvent changer.'),
       done > 0 && h('p', { class: 'small' }, ball.left ? `Suivie dans ${done} de tes ${points}.` : `Suivie dans ${total > 1 ? `tes ${points}` : 'ton point'}.`),
       waits ? say('Elle sera suivie dès que le reste sera fini.')
         : job?.status === 'en cours' ? say('Suivi en cours. Tu peux continuer à valider.')
         : job ? say('Le suivi est arrêté. Tu peux le reprendre en haut de la page.')
         : ball.left || ball.seconds > 5 ? [
-          h('button', { onclick: launch }, done ? 'Suivre dans le reste' : 'Suivre la balle'),
+          h('button', { onclick: launch }, done ? 'Suivre dans le reste' : ball.again ? 'La suivre de nouveau' : 'Suivre la balle'),
           say(result?.vitesse ? `Environ ${long(ball.seconds / result.vitesse)} de calcul. ` : `${film(ball.seconds)} de vidéo à regarder. `, 'Ensuite, cela se fera tout seul après chaque analyse.'),
         ]
         : result?.vitesse && say(`${film(result.secondes)} de vidéo en ${film(result.secondes / result.vitesse)}, sur ${CHIP[result.calcul] ?? result.calcul}.`),

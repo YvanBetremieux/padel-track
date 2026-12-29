@@ -31,9 +31,9 @@ def pack() -> bytes:
             bundle.writestr(f"{home}/tracks.npz", data.getvalue(), zipfile.ZIP_STORED)
             if (hits := folder(video["id"]) / "hits.npy").exists():
                 bundle.write(hits, f"{home}/hits.npy")
-            if path := ball.followed(c, video["id"]):  # instant, x, y, vue
-                data = io.BytesIO()
-                np.savez_compressed(data, path=np.array(path, "f4").round(3))
+            if path := ball.followed(c, video["id"]):  # instant, x, y, vue ; et tout ce qui pouvait être la balle, avec sa note
+                data, held = io.BytesIO(), c.execute("SELECT spots FROM balls WHERE video_id = ? ORDER BY start", [video["id"]])
+                np.savez_compressed(data, path=np.array(path, "f4").round(3), spots=np.concatenate([ball.unpack(r["spots"]) for r in held]).T)
                 bundle.writestr(f"{home}/ball.npz", data.getvalue(), zipfile.ZIP_STORED)
             proposals = c.execute("SELECT start, end FROM proposals WHERE video_id = ? ORDER BY start", [video["id"]])
             match = {
@@ -42,6 +42,7 @@ def pack() -> bytes:
                 "points": pts.load(c, video["id"]),
                 "proposals": [list(p) for p in proposals],
                 "ball": [list(r) for r in c.execute("SELECT start, end FROM balls WHERE video_id = ? ORDER BY start", [video["id"]])],
+                "ball_models": [r[0] for r in c.execute("SELECT DISTINCT model FROM balls WHERE video_id = ? ORDER BY model", [video["id"]])],
                 "content": video["content"],
             }
             bundle.writestr(f"{home}/match.json", json.dumps(match))

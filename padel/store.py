@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS balls (           -- passages où la balle a été ch
     video_id INTEGER NOT NULL REFERENCES videos ON DELETE CASCADE, start REAL NOT NULL, end REAL NOT NULL,
     path TEXT NOT NULL,                      -- [instant, x, y, 1 : vue ou 0 : devinée entre deux images]
     flights TEXT,                            -- vols en 3D (voir flight.py) ; NULL : pas encore calculés
+    model INTEGER NOT NULL DEFAULT 1,        -- réseau qui l'a suivie (voir ball.py)
+    spots BLOB,                              -- tout ce qui pouvait être la balle, avec sa note
     PRIMARY KEY (video_id, start)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS learned (sound INTEGER PRIMARY KEY, report TEXT NOT NULL);
@@ -143,6 +145,8 @@ def setup() -> bool:
             ("videos", "ball", "INTEGER NOT NULL DEFAULT 1"),
             ("videos", "camera", "TEXT"),
             ("balls", "flights", "TEXT"),
+            ("balls", "model", "INTEGER NOT NULL DEFAULT 1"),
+            ("balls", "spots", "BLOB"),
             ("points", "winner", "INTEGER"),
             ("points", "sure", "INTEGER NOT NULL DEFAULT 0"),
             ("points", "opens", "INTEGER"),

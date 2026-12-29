@@ -148,9 +148,9 @@ async def lifespan(_: FastAPI):
         for row in c.execute("SELECT id FROM videos").fetchall():
             pts.settle_sides(c, row["id"])
             pts.settle_names(c, row["id"])
-    with db(alone=True) as c:  # ce qui avait été commencé avant que la balle se suive toute seule, sans refaire les copies
-        begun = "SELECT id FROM videos WHERE copy_of IS NULL AND id IN (SELECT video_id FROM balls)"
-        for video_id in {*(row["id"] for row in c.execute(begun)), *flight.retry(c)}:
+    with db(alone=True) as c:  # ce qui avait été commencé, sans finir les copies, et ce qu'un ancien réseau avait suivi
+        begun = "SELECT DISTINCT id FROM videos JOIN balls ON video_id = id WHERE copy_of IS NULL OR model < ?"
+        for video_id in {*(row["id"] for row in c.execute(begun, [ball.MODEL])), *flight.retry(c)}:
             then_the_ball(c, video_id)
     runner.start()
     yield
@@ -283,7 +283,7 @@ def start_over(video_id: int):
             [name, video_id],
         ).lastrowid
         c.execute("INSERT INTO frames SELECT ?, t, people FROM frames WHERE video_id = ?", [copy, video_id])
-        c.execute("INSERT INTO balls SELECT ?, start, end, path, flights FROM balls WHERE video_id = ?", [copy, video_id])
+        c.execute("INSERT INTO balls SELECT ?, start, end, path, flights, model, spots FROM balls WHERE video_id = ?", [copy, video_id])
         for file in ("tracks.npz", "hits.npy"):
             if (home / file).exists():
                 shutil.copyfile(home / file, folder(copy) / file)
@@ -624,7 +624,10 @@ def review(c, video_id: int) -> dict:
         score["points"][i]["faults"] = players
     return {
         "points": points,
-        "ball": {"left": len(spans), "seconds": round(ball.length(spans, rest), 1)},  # points, et vidéo, à lire
+        "ball": {  # points, et secondes de vidéo, à lire ; et si c'est pour remplacer ce qu'un ancien réseau avait vu
+            "left": len(spans), "seconds": round(ball.length(spans, rest), 1),
+            "again": c.execute("SELECT 1 FROM balls WHERE video_id = ? AND model < ?", [video_id, ball.MODEL]).fetchone() is not None,
+        },
         "aside": pts.aside(c, video_id),
         "can_undo": c.execute("SELECT 1 FROM undo WHERE video_id = ? LIMIT 1", [video_id]).fetchone() is not None,
         "quality": pts.quality(c, video_id),

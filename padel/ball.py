@@ -1,8 +1,9 @@
-"""Suivi de la balle : ce qui est plus jaune que le fond et vient de bouger, trié par un petit réseau, puis relié."""
+"""Suivi de la balle : un réseau la cherche dans l'image entière, puis ce qu'il a vu est relié en trajectoires."""
 
 import json
 import sqlite3
 import time
+import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from itertools import batched
@@ -10,32 +11,51 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from scipy.ndimage import maximum_filter
 
 from padel.video import Box, read_frames, to_rgb
 
 WEIGHTS = Path(__file__).with_name("ball.npz")  # appris sur de vrais échanges, sans aucune image dedans
+MODEL = 2  # à augmenter avec chaque nouveau réseau : ce qui a été suivi avec l'ancien est alors refait
 WIDTH, TICK = 1280, 0.04  # largeur d'image et temps entre deux images quand le réseau a appris
 FPS = 30  # au-delà, une image sur deux suffit
-REACH = 3  # images voisines regardées de chaque côté
-BATCH, PATCH = 16, 20  # images par lot, demi-côté des vignettes jugées
-MOST = 30  # candidats par image
+REACH = 2  # il voit l'image, celle d'avant et celle d'après, à cette distance
+BATCH, CELL = 8, 4  # images par lot, pixels par case de sa réponse
+MOST = 12  # candidats par image
+LEAST, KEPT, FAINT = -3.0, -1.5, -0.9  # notes les plus basses : regardées, gardées pour plus tard, reliées
+SURER = 2.2  # il a appris à être trop prudent : ses notes sont trop proches de zéro
 
 
 def network():
+    import torch
     from torch import nn
 
-    def block(a: int, b: int, stride: int) -> list:
-        return [nn.Conv2d(a, b, 3, stride, 1, bias=False), nn.BatchNorm2d(b), nn.ReLU()]
+    def block(a: int, b: int, stride: int = 1) -> nn.Module:
+        return nn.Sequential(nn.Conv2d(a, b, 3, stride, 1, bias=False), nn.BatchNorm2d(b), nn.ReLU())
 
-    return nn.Sequential(
-        *block(12, 24, 1), *block(24, 32, 2), *block(32, 48, 2), *block(48, 64, 2),
-        nn.AvgPool2d(3, 2), nn.Flatten(), nn.Dropout(0.2), nn.Linear(256, 3),
-    )  # fmt: skip
+    class Net(nn.Module):
+        """Quatre étages, chacun deux fois plus petit, puis deux remontées. Rend une note par case, et où dans la case."""
+
+        def __init__(self, a: int = 24, b: int = 40, c: int = 64, d: int = 96):
+            super().__init__()
+            self.e1, self.e2 = nn.Sequential(block(12, a, 2), block(a, a)), nn.Sequential(block(a, b, 2), block(b, b))
+            self.e3, self.e4 = nn.Sequential(block(b, c, 2), block(c, c)), nn.Sequential(block(c, d, 2), block(d, d), block(d, d))
+            self.u3, self.f3, self.u2, self.f2 = nn.Conv2d(d, c, 1), block(c, c), nn.Conv2d(c, b, 1), block(b, b)
+            self.out = nn.Conv2d(b, 3, 1)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            def up(small: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
+                return nn.functional.interpolate(small, size=like.shape[-2:], mode="nearest")
+
+            fine = self.e2(self.e1(x))
+            middle = self.e3(fine)
+            middle = self.f3(middle + up(self.u3(self.e4(middle)), middle))
+            return self.out(self.f2(fine + up(self.u2(middle), fine)))
+
+    return Net()
 
 
 class Ball:
-    """Sorties du réseau : autre chose, balle en jeu, balle tenue en main."""
-
     def __init__(self, content: Box, device: str | None = None, weights: Path = WEIGHTS):
         import torch
 
@@ -44,33 +64,33 @@ class Ball:
         self.scale = (content[2] - content[0]) / WIDTH
         self.size = WIDTH, round((content[3] - content[1]) / self.scale)
         with np.load(weights) as data:
-            self.weights = {k: torch.from_numpy(data[k]) for k in data.files}
+            self.weights = {k: torch.from_numpy(data[k].astype(np.float32)) for k in data.files}
         if device is None:
             device = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
-        if device != "cpu":
-            try:  # une puce graphique peut refuser un calcul, ou le faire de travers sans le dire
-                if not np.allclose(self._load("cpu"), self._load(device), atol=0.05):
-                    raise RuntimeError("résultat différent du processeur")
-                return
-            except Exception as error:  # noqa: BLE001 : mieux vaut un calcul lent que rien du tout
-                self.note = f"{device} indisponible, calcul sur processeur ({type(error).__name__} : {str(error)[:200]})"
-        self._load("cpu")
+        if device != "cpu":  # une puce graphique peut refuser un calcul, ou le faire de travers sans le dire
+            right = self._load("cpu", torch.float32)
+            for kind in (torch.float16, torch.float32):  # le premier va plus vite
+                try:
+                    if np.allclose(right, self._load(device, kind), atol=0.2):
+                        self.note = ""
+                        return
+                    self.note = f"{device} indisponible, calcul sur processeur (résultat différent)"
+                except Exception as error:  # noqa: BLE001 : mieux vaut un calcul lent que rien du tout
+                    self.note = f"{device} indisponible, calcul sur processeur ({type(error).__name__} : {str(error)[:200]})"
+        self._load("cpu", torch.float32)
 
-    def _load(self, device: str) -> np.ndarray:
-        """Prépare le réseau, et rend ce qu'il voit sur une image d'essai : un point jaune qui avance."""
-        self.device, self.net = device, network()
+    def _load(self, device: str, kind) -> np.ndarray:
+        """Prépare le réseau, et rend ses notes sur quelques images d'essai : un point jaune qui avance."""
+        self.device, self.kind, self.net = device, kind, network()
         missing = self.net.load_state_dict(self.weights, strict=False)
         if missing.unexpected_keys or any("num_batches" not in k for k in missing.missing_keys):
             raise ValueError("Le modèle de la balle ne correspond pas à cette version du logiciel.")
-        self.net.eval().to(device)
-        blank = np.full((BATCH + 2 * REACH, self.size[1], WIDTH, 3), (40, 90, 200), np.uint8)
-        for i, image in enumerate(blank):
-            image[200:206, 200 + 30 * i : 206 + 30 * i] = (220, 230, 60)
-        self._background(blank)
-        index, xy, score = self._candidates(blank)
-        if not len(index):
-            raise RuntimeError("résultat vide")
-        return np.c_[index, xy, score]
+        self.net.eval().to(device, kind, memory_format=self.torch.channels_last)
+        self.still = np.full((self.size[1], WIDTH, 3), (40, 90, 200), np.uint8)
+        window = np.stack([self.still] * (2 + 2 * REACH))
+        for i, image in enumerate(window):
+            image[200:210, 200 + 30 * i : 210 + 30 * i] = (220, 230, 60)
+        return self._look(window)[:, 0]
 
     def _images(self, path: Path, start: float, end: float, fps: float) -> Iterator[tuple[float, np.ndarray]]:
         x1, y1, x2, y2 = self.content
@@ -83,13 +103,17 @@ class Ball:
     def follow(
         self, path: Path, start: float, end: float, on_time: Callable[[float], None] = lambda t: None
     ) -> list[tuple[float, float, float, bool]]:
-        """Instant, position (pixels de la vidéo) et « vue ou devinée entre deux images », là où la balle est suivie."""
+        """Instant, position (pixels de la vidéo) et « vue ou devinée entre deux images », là où la balle est suivie.
+
+        `spots` garde aussi tout ce qui pouvait être la balle : mieux relier ne demandera pas de relire la vidéo.
+        """
+        self.spots = np.empty((0, 4), "f4")  # instant, x, y, note
         mark = time.perf_counter()
         # Le fond de l'image : ce qui ne bouge pas. La caméra est fixe.
-        samples = [rgb for _, rgb in self._images(path, start, end, min(FPS, 50 / (end - start)))]
+        samples = np.stack([rgb for _, rgb in self._images(path, start, end, min(FPS, 50 / (end - start)))] or [self.still])
         if len(samples) < 3:
             return []
-        self._background(np.stack(samples))
+        self.still = np.partition(samples, len(samples) // 2, axis=0)[len(samples) // 2]
         del samples
         self._lap("fond", mark)
         times: list[float] = []
@@ -103,7 +127,12 @@ class Ball:
         self.count += len(times)
         mark = time.perf_counter()
         rows, (left, top) = np.concatenate(found), self.content[:2]
-        line = link(np.array(times), rows[:, 0].astype(int), rows[:, 1:3], rows[:, 3])
+        t = np.array(times)
+        rows = rows[~resting(t, rows[:, 0].astype(int), rows[:, 1:3])]
+        kept, rows = rows[rows[:, 3] > KEPT], rows[rows[:, 3] > FAINT]
+        spots = np.c_[t[kept[:, 0].astype(int)], kept[:, 1:3] * self.scale + (left, top), kept[:, 3]]
+        self.spots = np.c_[spots[:, :1].round(3), spots[:, 1:].round(1)].astype("f4")
+        line = link(t, rows[:, 0].astype(int), rows[:, 1:3], rows[:, 3] * SURER)
         self._lap("trajectoire", mark)
         return [
             (round(times[i], 3), round(x * self.scale + left, 1), round(y * self.scale + top, 1), seen)
@@ -128,94 +157,60 @@ class Ball:
         if kept:
             yield judged, np.stack(kept + [kept[-1]] * REACH)
 
-    def _blur(self, maps, sigma: float):
-        """Flou gaussien. Une image par canal : quatre fois plus rapide sur processeur que l'une après l'autre."""
-        torch, half, count = self.torch, round(4 * sigma), len(maps)
-        x = torch.arange(-half, half + 1, dtype=torch.float32, device=self.device)
-        k = torch.exp(-(x**2) / (2 * sigma**2))
-        k = (k[:, None] * k / k.sum() ** 2).repeat(count, 1, 1, 1)
-        functional = torch.nn.functional
-        return functional.conv2d(functional.pad(maps[None], (half,) * 4, mode="reflect"), k, groups=count)[0]
-
-    def _wide(self, maps):
-        """Flou large, calculé sur une image quatre fois plus petite : le résultat est le même à l'œil et au calcul."""
-        functional = self.torch.nn.functional
-        small = self._blur(functional.avg_pool2d(maps[None], 4)[0], 1.2)
-        return functional.interpolate(small[None], size=maps.shape[1:], mode="bilinear", align_corners=False)[0]
-
-    def _background(self, samples: np.ndarray) -> None:
-        self.still = np.partition(samples, len(samples) // 2, axis=0)[len(samples) // 2]
-        level = yellow(self.still)
-        change = np.stack([np.abs(yellow(image) - level) for image in samples])
-        noise = np.partition(change, len(change) // 2, axis=0)[len(change) // 2]
-        self.level = self._send(level)
-        self.noise = self._blur(self._send(noise)[None], 2)
-
-    def _send(self, array: np.ndarray):
-        return self.torch.from_numpy(array.astype(np.float32)).to(self.device)
+    def _look(self, window: np.ndarray) -> np.ndarray:
+        """Réponse du réseau pour chaque image du lot qui a ses deux voisines : note, et place fine dans la case."""
+        torch = self.torch
+        with torch.inference_mode():
+            images = torch.from_numpy(window).to(self.device).permute(0, 3, 1, 2)
+            still = torch.from_numpy(self.still).to(self.device).permute(2, 0, 1)[None].expand(len(images) - 2 * REACH, -1, -1, -1)
+            around = [images[: -2 * REACH], images[REACH:-REACH], images[2 * REACH :], still]
+            x = torch.cat(around, 1).to(self.kind, memory_format=torch.channels_last) / 127.5 - 1
+            return self.net(x).float().cpu().numpy()
 
     def _candidates(self, window: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Rang de l'image dans le lot, position, et avis du réseau (0 : une chance sur deux) pour chaque balle possible."""
-        torch = self.torch
-        with torch.no_grad():
-            images = torch.from_numpy(window).to(self.device).float()
-            red, green, blue = images.unbind(-1)
-            extra = torch.minimum(red, green) - blue - self.level
-            glow = ((self._blur(extra, 1.2) - self._wide(extra)) / (4 + 3 * self.noise)).cpu().numpy()
-        k, y, x, fresh = peaks(glow)
-        red, green, blue = window[k, y, x].astype(np.float32).T
-        hue = np.minimum((green - blue) / 40, (green - red + 15) / 15)  # la peau est plus rouge
-        worth = np.clip(fresh, 0, 6) + 3 * np.clip(hue, -1, 1)
-        order = np.lexsort((-worth, k))
-        place = np.arange(len(order)) - np.searchsorted(k[order], k[order])
-        keep = np.sort(order[place < MOST])
-        k, y, x = k[keep], y[keep], x[keep]
-        score = self._judge(window, k, y, x)
-        likely = score > np.log(0.12 / 0.88)
-        return k[likely] - REACH, np.c_[x, y][likely].astype(float), score[likely]
-
-    def _judge(self, window: np.ndarray, k: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
-        torch, count = self.torch, len(k)
-        if not count:
-            return np.empty(0)
-        around = np.arange(-PATCH, PATCH)
-        rows = np.clip(y[:, None] + around, 0, window.shape[1] - 1)[:, :, None]
-        cols = np.clip(x[:, None] + around, 0, window.shape[2] - 1)[:, None, :]
-        shots = [window[(k + step)[:, None, None], rows, cols] for step in (-2, 0, 2)]
-        patches = np.concatenate([*shots, self.still[rows, cols]], -1).transpose(0, 3, 1, 2)
-        if self.device != "cpu":  # une puce graphique prépare ses calculs pour chaque taille de lot : toujours les mêmes
-            patches = np.concatenate([patches, np.zeros((-count % 128, *patches.shape[1:]), np.uint8)])
-        with torch.no_grad():
-            out = self.net(self._send(patches) / 127.5 - 1).cpu().double().numpy()[:count]
-        return out[:, 1] - np.logaddexp(out[:, 0], out[:, 2])
+        """Rang de l'image dans le lot, position, et note du réseau pour chaque balle possible."""
+        note, right, down = self._look(window).transpose(1, 0, 2, 3)
+        k, y, x = peaks(note)
+        place = np.c_[x + 0.5 + right[k, y, x], y + 0.5 + down[k, y, x]] * CELL
+        return k, place, note[k, y, x]
 
 
-def yellow(image: np.ndarray) -> np.ndarray:
-    """Du rouge et du vert, sans bleu : fort pour la balle, négatif pour un terrain bleu."""
-    return np.minimum(image[..., 0], image[..., 1]).astype(np.int16) - image[..., 2]
+def peaks(note: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Meilleures cases de chaque image, plus fortes que leurs voisines."""
+    k, y, x = np.nonzero((note > LEAST) & (note == maximum_filter(note, (1, 5, 5), mode="constant", cval=-np.inf)))
+    order = np.lexsort((-note[k, y, x], k))
+    keep = np.sort(order[np.arange(len(order)) - np.searchsorted(k[order], k[order]) < MOST])
+    return k[keep], y[keep], x[keep]
 
 
-def peaks(glow: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Pixels plus jaunes que leurs voisins, et que le même endroit juste avant et juste après."""
-    edge = np.pad(glow, ((0, 0), (4, 4), (4, 4)), constant_values=-np.inf)
+STAY, NEAR, MOSTLY = 0.48, 2.5, 0.7  # secondes, pixels, et part de ce temps où quelque chose est au même endroit
 
-    def around(k: np.ndarray, y: np.ndarray, x: np.ndarray, half: int) -> np.ndarray:
-        step = np.arange(4 - half, 5 + half)
-        return edge[k[:, None, None], (y[:, None] + step)[:, :, None], (x[:, None] + step)[:, None, :]].max((1, 2))
 
-    k, y, x = np.nonzero(glow[REACH:-REACH] > 0.7)
-    k = k + REACH
-    for half in (1, 4):  # d'abord les voisins immédiats, qui écartent presque tout
-        top = glow[k, y, x] >= around(k, y, x, half)
-        k, y, x = k[top], y[top], x[top]
-    past = np.maximum(around(k - REACH, y, x, 3), around(k + REACH, y, x, 3))
-    fresh = glow[k, y, x] - np.maximum(past, 0)
-    new = fresh > 0.2
-    return k[new], y[new], x[new], fresh[new]
+def resting(t: np.ndarray, index: np.ndarray, xy: np.ndarray) -> np.ndarray:
+    """Ce qui ne bouge pas, avant comme après : une balle posée au sol, une lumière. En vol, une balle ne s'arrête jamais."""
+    if len(t) < 2 or not len(index):
+        return np.zeros(len(index), bool)
+    reach = max(1, round(STAY / float(np.median(np.diff(t)))))
+    rank = np.arange(len(index)) - np.searchsorted(index, index)
+    spots = np.full((len(t), rank.max() + 1, 2), np.nan)
+    spots[index, rank] = xy
+    counts = []
+    for way in (-1, 1):  # avant, après
+        same, most = np.ones(spots.shape[:2]), np.ones(len(t))
+        for step in range(1, reach + 1):
+            here, there = (spots[step:], spots[:-step]) if way < 0 else (spots[:-step], spots[step:])
+            with np.errstate(invalid="ignore"):
+                close = (np.hypot(*np.moveaxis(here[:, :, None] - there[:, None], -1, 0)) < NEAR).any(2)
+            rows = slice(step, None) if way < 0 else slice(None, -step)
+            same[rows] += close
+            most[rows] += 1
+        counts.append(same / most[:, None] >= MOSTLY)
+    return (counts[0] & counts[1])[index, rank] & (len(t) > reach)
 
 
 GAP = 8  # images manquantes que l'on accepte de deviner
-START, FAR = 2.2, 95.0  # prix d'une nouvelle trajectoire, et pixels par image au-delà desquels ce n'est plus la balle
+START, FAR = 2.2, 150.0  # prix d'une nouvelle trajectoire, et pixels par image au-delà desquels ce n'est plus la balle
+SWERVE, EASE = 22.0, 0.6  # changement de vitesse accepté, en pixels par image, et part de la vitesse en plus : de près, tout va plus vite
 SHORT = 5  # une trajectoire plus courte est un reflet
 
 
@@ -239,7 +234,7 @@ def link(t: np.ndarray, index: np.ndarray, xy: np.ndarray, score: np.ndarray) ->
                 move = (xy[i] - xy[j]) / gap[:, None]
                 pace, jolt = np.hypot(*move.T), np.hypot(*(move - speed[j]).T)
                 jolt = np.where(linked[j], jolt, np.minimum(jolt, 10))
-                cost = 0.25 * np.maximum(gap - 1, 0) + 6 * (pace > FAR) + np.minimum(jolt / 22, 2.2) + 0.6 * np.minimum(pace / FAR, 1)
+                cost = 0.25 * np.maximum(gap - 1, 0) + 6 * (pace > FAR) + np.minimum(jolt / (SWERVE + EASE * pace), 2.2) + 0.6 * np.minimum(pace / FAR, 1)
                 k = int((value[j] - cost).argmax())
                 if value[j[k]] - cost[k] > value[i]:
                     value[i], before[i], linked[i], speed[i] = value[j[k]] - cost[k], j[k], True, move[k]
@@ -287,9 +282,14 @@ def runs(path: list[list], pause: float = 0.3) -> list[list[float]]:
     return out
 
 
+def done(c: sqlite3.Connection, video_id: int) -> list[tuple[float, float]]:
+    """Passages déjà regardés par le réseau actuel."""
+    return [tuple(r) for r in c.execute("SELECT start, end FROM balls WHERE video_id = ? AND model = ? ORDER BY start", [video_id, MODEL])]
+
+
 def missing(c: sqlite3.Connection, video_id: int, points: list[dict], length: float) -> list[tuple[float, float]]:
     """Passage à lire pour chaque point où la balle n'a pas encore été cherchée d'un bout à l'autre."""
-    known = [tuple(r) for r in c.execute("SELECT start, end FROM balls WHERE video_id = ? ORDER BY start", [video_id])]
+    known = done(c, video_id)
     out = []
     for p in points:
         start, end = max(0.0, p["start"]), min(p["end"], length)
@@ -312,8 +312,8 @@ PIECE = 30.0  # secondes lues d'un coup entre les points : une pause ne fait pas
 def between(c: sqlite3.Connection, video_id: int, start: float, end: float) -> list[tuple[float, float]]:
     """Tout ce qui n'a pas encore été regardé dans [start, end], par petits morceaux."""
     out, at = [], start
-    known = c.execute("SELECT start, end FROM balls WHERE video_id = ? AND end > ? AND start < ? ORDER BY start", [video_id, start, end])
-    for a, b in [*map(tuple, known), (end, end)]:
+    known = [(a, b) for a, b in done(c, video_id) if b > start and a < end]
+    for a, b in [*known, (end, end)]:
         if a - at > 0.5:
             cuts = np.linspace(at, a, int(np.ceil((a - at) / PIECE)) + 1).round(3).tolist()
             out += zip(cuts, cuts[1:])
@@ -331,13 +331,34 @@ def length(spans: list[tuple[float, float]], rest: list[tuple[float, float]]) ->
     return max(sum(b - a for a, b in spans), sum(b - a for a, b in rest))
 
 
-def keep(c: sqlite3.Connection, video_id: int, start: float, end: float, path: list[tuple]) -> None:
+def twins(c: sqlite3.Connection, video_id: int) -> list[int]:
+    """Ce match, et ceux qui montrent les mêmes images et où la balle a été suivie par un ancien réseau : inutile de tout relire."""
+    return [video_id] + [r["id"] for r in c.execute(
+        "SELECT DISTINCT o.id FROM videos v JOIN videos o ON o.path = v.path AND o.content = v.content AND o.id != v.id AND o.ball"
+        " JOIN balls b ON b.video_id = o.id AND b.model < ? WHERE v.id = ?", [MODEL, video_id])]  # fmt: skip
+
+
+def keep(c: sqlite3.Connection, video_id: int, start: float, end: float, path: list[tuple], spots: np.ndarray | None = None) -> None:
     """Enregistre un passage. Ce qu'on en savait déjà est remplacé."""
-    old = c.execute("SELECT * FROM balls WHERE video_id = ? AND end > ? AND start < ?", [video_id, start, end]).fetchall()
-    rows = [(start, end, [[t, x, y, int(seen)] for t, x, y, seen in path])]
-    for r in old:
-        for a, b in ((r["start"], start), (end, r["end"])):
-            if b - a > 0.1:
-                rows.append((a, b, [p for p in json.loads(r["path"]) if a <= p[0] < b]))
-        c.execute("DELETE FROM balls WHERE video_id = ? AND start = ?", [video_id, r["start"]])
-    c.executemany("INSERT INTO balls (video_id, start, end, path) VALUES (?, ?, ?, ?)", [(video_id, a, b, json.dumps(p)) for a, b, p in rows])
+    new = [[t, x, y, int(seen)] for t, x, y, seen in path]
+    for video in twins(c, video_id):
+        old = c.execute("SELECT * FROM balls WHERE video_id = ? AND end > ? AND start < ?", [video, start, end]).fetchall()
+        rows = [(start, end, new, MODEL, pack(spots))]
+        for r in old:
+            for a, b in ((r["start"], start), (end, r["end"])):
+                if b - a > 0.1:
+                    held = unpack(r["spots"])
+                    rows.append((a, b, [p for p in json.loads(r["path"]) if a <= p[0] < b], r["model"], pack(held[(held[:, 0] >= a) & (held[:, 0] < b)])))
+            c.execute("DELETE FROM balls WHERE video_id = ? AND start = ?", [video, r["start"]])
+        c.executemany(
+            "INSERT INTO balls (video_id, start, end, path, model, spots) VALUES (?, ?, ?, ?, ?, ?)",
+            [(video, a, b, json.dumps(p), model, held) for a, b, p, model, held in rows],
+        )
+
+
+def pack(spots: np.ndarray | None) -> bytes | None:
+    return None if spots is None or not len(spots) else zlib.compress(np.asarray(spots, "<f4").T.tobytes())
+
+
+def unpack(held: bytes | None) -> np.ndarray:
+    return np.frombuffer(zlib.decompress(held), "<f4").reshape(4, -1).T if held else np.empty((0, 4), "f4")

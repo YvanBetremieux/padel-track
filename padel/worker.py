@@ -387,7 +387,7 @@ class Job:
             spent, done, count = spent + time.monotonic() - began, done + end - start, count + bool(spans)
             p |= {"temps": round(spent, 2), "fait": round(done, 2), "points": count}
             with db(alone=True) as c:
-                ball.keep(c, video_id, start, end, path)
+                ball.keep(c, video_id, start, end, path, eye.spots)
                 c.execute("UPDATE jobs SET params = ? WHERE id = ?", [json.dumps(p), self.id])
             fly()
         images = max(eye.count, 1) if eye else 1
