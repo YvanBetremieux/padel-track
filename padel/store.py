@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS points (
     first_fault INTEGER NOT NULL DEFAULT 0,  -- première balle de service ratée
     server INTEGER, score TEXT,              -- serveur, et score avant ce point, quand on les a corrigés
     sure INTEGER NOT NULL DEFAULT 0,         -- quelqu'un a confirmé que c'est bien un point, et pas le précédent en double
+    named INTEGER NOT NULL DEFAULT 0,        -- quelqu'un a dit qui est qui à ce point : 1 pour les joueurs 1 et 2, 2 pour 3 et 4
+    doubt INTEGER,                           -- pareil, mais pour demander ; NULL : pas encore regardé
     opens INTEGER,                           -- 1 : ce point commence un jeu, 0 : il continue celui d'avant, quand on l'a dit
     near_team INTEGER NOT NULL DEFAULT 1, near_swap INTEGER NOT NULL DEFAULT 0,
     far_swap INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0
@@ -144,6 +146,8 @@ def setup() -> bool:
             ("points", "winner", "INTEGER"),
             ("points", "sure", "INTEGER NOT NULL DEFAULT 0"),
             ("points", "opens", "INTEGER"),
+            ("points", "named", "INTEGER NOT NULL DEFAULT 0"),
+            ("points", "doubt", "INTEGER"),
         ]:
             if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")

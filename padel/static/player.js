@@ -335,9 +335,11 @@ export function controls(player, { bar = true, extra = [] } = {}) {
     if (button.textContent !== icon) button.textContent = icon;
     if (bar && document.activeElement !== slider) slider.value = t;
   };
+  const marks = h('input', { type: 'checkbox', checked: true, onchange: (e) => (player.overlay = e.target.checked) });
+  player.showMarks = () => { if (!marks.checked) marks.click(); };
   return h('div', { class: 'controls' }, button, label, extra, bar ? slider : h('span', { class: 'grow' }), sound(player, !bar),
     h('select', { 'aria-label': 'Vitesse', onchange: (e) => (player.media.playbackRate = +e.target.value) },
       [0.25, 0.5, 1, 1.5, 2].map((v) => h('option', { value: v, selected: v === 1 }, `${String(v).replace('.', ',')}×`))),
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => (player.overlay = e.target.checked) }), 'Repères'));
+    h('label', { class: 'check' }, marks, 'Repères'));
 }
 

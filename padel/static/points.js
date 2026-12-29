@@ -146,7 +146,35 @@ export function pointsView(root, video, { refresh, go }) {
         h('button', { onclick: () => { asking = null; draw(); } }, 'Arrêter')));
   }
 
+  // Deux partenaires habillés pareil : après un changement de côté, le logiciel demande s'il ne les a pas pris l'un pour l'autre.
+  let naming = null;
+  const pair = (team) => video.players.slice(2 * team - 2, 2 * team);
+  const unsure = () => points.flatMap((p) => [1, 2].filter((team) => p.doubt & team).map((team) => ({ id: p.id, team, at: p.start })))[0];
+  const startNaming = () => { naming = unsure(); player.showMarks(); open(find(naming.id)); };
+  const named = (right) => {
+    const { id, team } = naming;
+    return send(right ? 'names' : 'swap', right ? { id, team } : { id, team, onward: true }, false).then(() => {
+      naming = null;
+      draw();
+      toast(right ? 'C’est noté.' : `${pair(team).join(' et ')} échangés à partir d’ici.`);
+    });
+  };
+  const nameCard = () => h('div', { class: 'asking stack', style: { gap: '8px' } },
+    h('b', {}, `${pair(naming.team).join(' et ')} : chaque prénom est-il au-dessus de la bonne personne ?`),
+    h('span', { class: 'muted small' }, 'Les équipes viennent de changer de côté, et leurs tenues se ressemblent. Ta réponse vaut pour la suite du match.'),
+    h('div', { class: 'choices two' },
+      h('button', { onclick: () => named(true) }, h('span', {}, 'Oui, c’est bon'), h('kbd', {}, 'O')),
+      h('button', { onclick: () => named(false) }, h('span', {}, 'Non, les échanger'), h('kbd', {}, 'N'))),
+    h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, 'Tu peux regarder le point entier avant de répondre.'), h('button', { onclick: () => { naming = null; draw(); } }, 'Plus tard')));
+  /** Échange deux partenaires, d'ici à la fin ou sur ce point seulement. */
+  const scope = h('select', { 'aria-label': 'Où échanger les prénoms' }, h('option', { value: 'on' }, 'à partir d’ici'), h('option', { value: '' }, 'sur ce point'));
+  const exchange = (team) => () => {
+    const p = find(current), onward = !!scope.value;
+    if (p) send('swap', { id: p.id, team, onward }).then(() => toast(`${pair(team).join(' et ')} échangés ${onward ? `à partir de ${clock(p.start)}` : 'sur ce point'}. Z pour annuler.`));
+  };
+
   function open(point, play = true) {
+    if (naming && point?.id !== naming.id) naming = null;
     current = point?.id ?? null;
     if (point) player.show(point.start, point.end, true); else player.show();
     if (play && point) player.play();
@@ -250,14 +278,15 @@ export function pointsView(root, video, { refresh, go }) {
     z: () => canUndo && send('undo'),
     x: on('flip'),
     v: () => player.mute(),
-    j: on('swap', { side: 'near' }),
-    k: on('swap', { side: 'far' }),
+    j: exchange(1),
+    k: exchange(2),
   };
   const keys = (e) => {
     const hit = pressed(e), key = hit?.key;
     // Pendant une question, les bornes du point sont cachées : leurs touches ne les changent pas en douce.
     const cut = edges.hidden && ['o', 'r'].includes(key);
-    const action = hit && (check.key(key) ?? verdictKey(hit, { choose, force, fault }) ?? (cut ? null : ACTIONS[key]));
+    const during = naming && ({ o: () => named(true), n: () => named(false) }[key] ?? ([' ', 'v', 'z'].includes(key) || key?.startsWith('Arrow') ? ACTIONS[key] : () => {}));
+    const action = hit && (during || (check.key(key) ?? verdictKey(hit, { choose, force, fault }) ?? (cut ? null : ACTIONS[key])));
     if (!action || (e.repeat && !key.startsWith('Arrow'))) return;
     e.preventDefault();
     if (document.activeElement !== document.body) document.activeElement.blur(); // sinon Espace réactive le dernier bouton cliqué
@@ -307,8 +336,11 @@ export function pointsView(root, video, { refresh, go }) {
         h('div', {}, h('button', { onclick: () => begin.save(aside.back) }, aside.count > 1 ? 'Les reprendre' : 'Le reprendre'))),
       score && board(point ? score.points[point.id] : score.now, names),
       score?.games.length > 0 && h('div', {}, h('button', { class: 'link small', onclick: () => match.scrollIntoView({ block: 'end', behavior: 'smooth' }) }, 'Voir le score de tout le match')),
-      score && !asking && !check.on && questions(score, startAsking),
-      score && !asking && check.brief(),
+      !asking && !check.on && !naming && unsure() && h('div', { class: 'stack small', style: { gap: '6px' } },
+        h('p', { class: 'warn' }, `À partir de ${clock(unsure().at)}, j’ai pu confondre ${pair(unsure().team).join(' et ')} : leurs tenues se ressemblent.`),
+        h('div', {}, h('button', { onclick: startNaming }, 'Vérifier les prénoms'))),
+      score && !asking && !check.on && !naming && questions(score, startAsking),
+      score && !asking && !naming && check.brief(),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
     fill(list, ...points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => { check.quit(); open(p); } },
       h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)),
@@ -321,14 +353,14 @@ export function pointsView(root, video, { refresh, go }) {
       h('span', { class: 'muted' }, point ? `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s` : 'Appuie sur A pour ajouter un point ici.'));
     title.style.marginBottom = '10px';
     clip.show(point, rhythm);
-    const answering = check.on || (asking && point);
+    const answering = check.on || naming || (asking && point);
     edges.hidden = !point || answering;
     begin.el.hidden = !!answering;
 
     const none = !point;
     panel.style.marginTop = '10px';
     if (answering) {
-      fill(panel, check.on ? check.card() : question(point));
+      fill(panel, check.on ? check.card() : naming ? nameCard() : question(point));
       return panel.scrollIntoView({ block: 'nearest' });
     }
     fill(panel, 
@@ -341,8 +373,10 @@ export function pointsView(root, video, { refresh, go }) {
         tool('Début ici', 'I', ACTIONS.i, none), tool('Fin ici', 'O', ACTIONS.o, none),
         tool('Fusionner avec le suivant', 'F', ACTIONS.f, none || index === points.length - 1), tool('Ajouter un point ici', 'A', ACTIONS.a, false)),
       h('div', { class: 'row tools' },
-        h('span', { class: 'muted small' }, 'Mauvais joueurs ?'),
-        tool('Changement de côté à partir d’ici', 'X', ACTIONS.x, none), tool('Inverser les 2 proches', 'J', ACTIONS.j, none), tool('Inverser les 2 opposés', 'K', ACTIONS.k, none)),
+        h('span', { class: 'muted small' }, 'Prénoms inversés ?'),
+        tool(`${names[0]} ↔ ${names[1]}`, 'J', ACTIONS.j, none), tool(`${names[2]} ↔ ${names[3]}`, 'K', ACTIONS.k, none), scope),
+      h('div', { class: 'row tools' },
+        h('span', { class: 'muted small' }, 'Équipes inversées ?'), tool('Changement de côté à partir d’ici', 'X', ACTIONS.x, none)),
       h('p', { class: 'muted small' }, h('kbd', {}, 'Espace'), ' lecture, ', h('kbd', {}, '←'), ' ', h('kbd', {}, '→'), ' 1 s (avec Maj : 0,1 s), ', h('kbd', {}, '↑'), ' ', h('kbd', {}, '↓'), ' point précédent ou suivant. Sous la vidéo, la barre du point : la courbe est la vitesse des joueurs, les traits sont les frappes, le vert est la balle suivie. Deux échanges y sont séparés par un creux.'));
   }
 

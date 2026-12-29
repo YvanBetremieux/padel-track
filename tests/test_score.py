@@ -1,5 +1,7 @@
 """Score : compté point par point, et contrôlé par les services."""
 
+from dataclasses import replace
+
 import pytest
 
 from padel.score import Clip, Serve, read
@@ -126,6 +128,15 @@ def test_the_same_team_can_serve_again_in_the_next_set():
         clips += [Clip(len(clips) + k, t + 30 * k, t + 30 * k + 12, 0, serves=[Serve(t + 30 * k + 1, server, k % 2)]) for k in range(4)]
     board = read(clips)
     assert board["sets"] == [[6, 2]] and board["now"]["games"] == [3, 0] and not board["alerts"]
+
+
+def test_teams_change_sides_between_games():
+    """Un changement de côté dit où commence un jeu, quand les gagnants notés laissent le choix."""
+    clips = [Clip(i, 10 * i, 10 * i + 8, w) for i, w in enumerate([0, 0, 0, None, None, 1, 1, 1, 1])]
+    for k in (4, 5):
+        moved = [replace(c, moved=c.id == k) for c in clips]
+        board = read(moved, [Serve(0, 1)], golden=True)
+        assert board["games"][1]["clips"][0] == k
 
 
 def test_a_point_is_moved_to_the_game_before_or_after():

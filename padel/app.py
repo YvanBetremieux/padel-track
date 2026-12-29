@@ -147,6 +147,7 @@ async def lifespan(_: FastAPI):
     with db(alone=True) as c:
         for row in c.execute("SELECT id FROM videos").fetchall():
             pts.settle_sides(c, row["id"])
+            pts.settle_names(c, row["id"])
     with db(alone=True) as c:  # ce qui avait été commencé avant que la balle se suive toute seule, sans refaire les copies
         begun = "SELECT id FROM videos WHERE copy_of IS NULL AND id IN (SELECT video_id FROM balls)"
         for video_id in {*(row["id"] for row in c.execute(begun)), *flight.retry(c)}:
@@ -685,7 +686,8 @@ class Edit(BaseModel):
     opens: bool | None = None
     server: int | None = None
     score: Score | None = None
-    side: str | None = Field(None, pattern="^(near|far)$")
+    team: int | None = Field(None, ge=1, le=2)
+    onward: bool | None = None
     edge: str | None = Field(None, pattern="^(start|end)$")
     by: float | None = Field(None, ge=-30, le=30)
 

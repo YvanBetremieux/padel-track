@@ -35,6 +35,8 @@ Deux façons de découper un match : laisser le logiciel proposer les points (é
 
 **Qui gagne** : le logiciel propose l'équipe qui gagne chaque point, d'après le dernier trajet de la balle et le score, et dit pourquoi. Tu confirmes d'une touche. Le plus rapide : dès que l'analyse et le suivi de la balle sont finis, clique sur « Répondre », sans rien valider avant. Il ne demande que le dernier point des jeux où il hésite, car celui qui gagne ce point gagne le jeu. Il propose, il ne tranche pas : un gagnant que tu n'as pas confirmé n'entre pas dans les stats. Le joueur et l'issue restent à noter si tu veux les stats par joueur.
 
+**Qui est qui** : dans chaque équipe, les deux joueurs sont reconnus à leur place, gauche ou droite, et à la couleur du haut. Quand les équipes changent de côté, deux partenaires ont pu échanger leurs places : c'est alors l'écart de couleur entre eux qui décide. S'il est trop faible pour être sûr, **Points** te demande une fois si les prénoms sont les bons, et ta réponse vaut pour la suite.
+
 **De qui est la faute** : dès que l'équipe qui perd est connue ou proposée, le logiciel propose lequel des deux joueurs a fait la faute, d'après la balle et les frappes. `D` ou `P` note la faute et ce joueur d'un coup ; `1` à `4` le corrige. Il ne sait pas dire si c'était un coup gagnant ou une faute, ni si elle était provoquée : c'est à toi de le voir. À partir de 40 fautes notées, ce sont les tiennes qui règlent ces indices.
 
 | Touche | Action |
@@ -53,7 +55,7 @@ Deux façons de découper un match : laisser le logiciel proposer les points (é
 | `C` `F` `A` | couper, fusionner avec le suivant, ajouter un point |
 | `M` | le match commence à ce point, ce qui précède est ignoré |
 | `X` | changement de côté à partir d'ici |
-| `J` `K` | inverser les 2 joueurs proches, les 2 opposés |
+| `J` `K` | prénoms inversés : échanger les joueurs 1 et 2, les joueurs 3 et 4, à partir d'ici ou sur ce point seulement (au choix à côté) |
 | `V` | couper le son, le remettre ; le curseur à côté le baisse. Le réglage est gardé d'une fois sur l'autre |
 | `Espace` `←` `→` `↑` `↓` | lecture, 1 s avant ou après, point précédent ou suivant |
 

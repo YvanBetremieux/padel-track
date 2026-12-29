@@ -21,6 +21,7 @@ FLIPPED, SKIPPED, TWICE = 4.0, 5.0, 1.0  # issue inversée, extrait qui n'est pa
 HIDDEN, GLIMPSED, INSIDE = 4.0, 1.2, 0.0  # point oublié sans indice, avec un service lu, dans un extrait qui en a deux
 CONFIRMED = 20.0  # issue inversée, ou point mis dans un autre jeu, alors que quelqu'un l'a dit
 ORDER, AGAIN, UNKNOWN = 4.0, 1.5, 0.7  # serveur hors de son tour ; même équipe qui sert encore au set suivant ; gagnant inconnu
+MIDGAME = 2.0  # changer de côté en plein jeu : seul le jeu décisif le permet. Moins cher que d'écarter un extrait pour l'éviter
 FALSE = 3.0  # double faute qui n'était que la première balle
 
 
@@ -42,6 +43,7 @@ class Clip:
     Sinon, `real` est la probabilité que c'en soit un. `chance` : probabilité que l'équipe 0 le gagne, d'après la balle.
     `sure` : quelqu'un a répondu que c'est un vrai point, et un nouveau, ou a confirmé son gagnant. `let` : point à remettre, qui ne compte pour personne.
     `opens` : quelqu'un a dit que ce point commence un jeu, ou au contraire qu'il continue le jeu d'avant.
+    `moved` : les équipes viennent de changer de côté.
     """
 
     id: int
@@ -58,6 +60,7 @@ class Clip:
     sure: bool = False
     let: bool = False
     opens: bool | None = None
+    moved: bool = False
 
 
 @dataclass
@@ -169,8 +172,10 @@ def _run(slots: list[_Slot], golden: bool, known: bool):
         arcs, coming = [], {}
         for state, so_far in layer.items():
             here = _set(state, slot.score) if slot.score else state
-            options = [(slot.gone, here, None)]
-            seen = _seen(slot, here, golden) + slot.there
+            turned = slot.clip and slot.clip.moved and slot.t == slot.clip.start and here[:2] != (0, 0) and not here[4] == here[5] == 6
+            midgame = MIDGAME if turned else 0.0  # vrai même si cet extrait n'est pas un point : écarter celui-ci n'arrange rien
+            options = [(slot.gone + midgame, here, None)]
+            seen = _seen(slot, here, golden) + slot.there + midgame
             if slot.clip and slot.clip.opens is not None and slot.t == slot.clip.start:
                 seen += CONFIRMED * ((here[0] == here[1] == 0) != slot.clip.opens)
             if slot.clip and slot.clip.let:  # joué, donc au tour du bon serveur, mais le score ne bouge pas

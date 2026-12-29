@@ -295,6 +295,44 @@ def test_a_fault_is_given_to_one_of_the_losers(client, clip, monkeypatch):
         assert not np.allclose(pts.faults(c)[0], pts.blame.WEIGHTS)
 
 
+def test_two_partners_are_exchanged_from_here_or_once(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}/points"
+    points = client.get(url).json()["points"]
+    who = lambda data: [players_of(p) for p in data["points"]]
+    other = lambda slots, team: [{2 * team - 1: 2 * team, 2 * team: 2 * team - 1}.get(n, n) for n in slots]
+    before, here = [players_of(p) for p in points], points[2]["id"]
+    assert points[2]["near_team"] != points[3]["near_team"]  # le changement de côté est dans ce qui suit
+    after = client.post(f"{url}/swap", json={"id": here, "team": 1, "onward": True}).json()
+    assert who(after) == before[:2] + [other(slots, 1) for slots in before[2:]]
+    # Une nouvelle recherche de qui est qui garde ce choix, des deux côtés du point.
+    with store.db() as c:
+        pts._identify(c, video_id, keep_teams=True)
+    assert who(client.get(url).json()) == who(after)
+    assert who(client.post(f"{url}/undo", json={}).json()) == before
+    once = client.post(f"{url}/swap", json={"id": here, "team": 2}).json()
+    assert who(once) == [*before[:2], other(before[2], 2), *before[3:]]
+
+
+def test_a_doubt_about_names_is_asked_until_someone_answers(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}/points"
+    points = client.get(url).json()["points"]
+    assert {p["doubt"] for p in points} == {0}
+    with store.db() as c:
+        c.execute("UPDATE points SET doubt = 3 WHERE id = ?", [points[3]["id"]])
+    data = client.post(f"{url}/names", json={"id": points[3]["id"], "team": 1}).json()["points"][3]
+    assert (data["doubt"], data["named"]) == (2, 1)
+    data = client.post(f"{url}/swap", json={"id": points[3]["id"], "team": 2, "onward": True}).json()["points"][3]
+    assert (data["doubt"], data["named"]) == (0, 3)
+    # Un match analysé avant que cela existe est revu à l'ouverture, une seule fois.
+    with store.db() as c:
+        c.execute("UPDATE points SET doubt = NULL, near_swap = 1 - near_swap WHERE id = ?", [points[0]["id"]])
+        pts.settle_names(c, video_id)
+        fresh = pts.load(c, video_id)[0]
+    assert (fresh["doubt"], fresh["near_swap"]) == (0, points[0]["near_swap"])
+
+
 def test_a_forced_error_names_who_forced_it(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"

@@ -1,5 +1,6 @@
 """Suivi des 4 joueurs, découpe en points et identité, à partir des détections."""
 
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -368,11 +369,13 @@ def identify(tracks: Tracks, points: list[dict], keep_teams: bool = False) -> No
 
     Complète chaque point avec `near_team`, `near_swap`, `far_swap`. L'équipe A est celle qui commence côté
     proche, le joueur 1 celui qui y joue le plus souvent à gauche. Les points `locked` ne sont pas modifiés ;
-    ceux déjà validés gardent leur côté, et guident leurs voisins.
+    ceux déjà validés gardent leur côté, et guident leurs voisins. `doubt` marque les changements de côté où deux
+    partenaires ont pu être pris l'un pour l'autre : 1 pour les joueurs 1 et 2, 2 pour les joueurs 3 et 4.
     """
     if not points:
         return
     features = [_features(tracks, p["start"], p["end"]) for p in points]
+    said = {i: (p["near_team"], p["near_swap"], p["far_swap"]) for i, p in enumerate(points) if p.get("named")}
     first = np.nanmedian(np.array(features[:3]), axis=0) if np.isfinite(features[0]).any() else features[0]
     profile = np.full((4, 4), np.nan)
     for team, slots in enumerate(([0, 1], [2, 3])):
@@ -407,6 +410,72 @@ def identify(tracks: Tracks, points: list[dict], keep_teams: bool = False) -> No
         if np.allclose(updated, profile, equal_nan=True):
             break
         profile = updated
+    for i, (near_team, *swaps) in said.items():  # ce que quelqu'un a dit reste, tant que son équipe est du même côté
+        if points[i]["near_team"] != near_team:
+            points[i]["named"] = 0
+        for team in (1, 2):
+            if points[i]["named"] & team:
+                points[i][("near_swap", "far_swap")[team != near_team]] = swaps[team != near_team]
+    _name(points, np.array(features))
+
+
+SHADE = 4.0  # d'un côté à l'autre du terrain, l'écart de couleur entre deux partenaires varie d'autant
+KEEP = 2.5  # deux partenaires gardent presque toujours leur place, gauche ou droite : 12 fois sur 13
+UNSURE = 2.0  # en dessous, la couleur et la place se contredisent sans vainqueur net
+
+
+def _sort_out(pairs: np.ndarray) -> np.ndarray:
+    """Entre deux changements de côté : pour chaque point, le premier emplacement est-il le joueur de droite ?"""
+    second = np.nan_to_num(pairs[:, 0, 3], nan=WIDTH / 2) > np.nan_to_num(pairs[:, 1, 3], nan=WIDTH / 2)
+    rows = np.arange(len(pairs))
+    for _ in range(6):
+        left, right = pairs[rows, second * 1], pairs[rows, 1 - second]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            who = np.nanmedian(left, 0), np.nanmedian(right, 0)
+        fresh = np.array([_cost(a, who[1]) + _cost(b, who[0]) < _cost(a, who[0]) + _cost(b, who[1]) for a, b in pairs])
+        if (fresh == second).all():
+            break
+        second = fresh
+    return second
+
+
+def _name(points: list[dict], features: np.ndarray) -> None:
+    """Qui est qui dans chaque équipe, d'un changement de côté à l'autre.
+
+    Entre deux changements, la place et la couleur suffisent. Au changement, la place ne prouve rien : deux partenaires
+    ont pu l'échanger. L'écart de couleur entre les deux, mesuré sur tous les points, dit alors s'il faut les inverser.
+    """
+    cuts = [0, *(i for i in range(1, len(points)) if points[i]["near_team"] != points[i - 1]["near_team"]), len(points)]
+    for point in points:
+        point["doubt"] = 0
+    for team in (1, 2):
+        known, weight, crossed = np.zeros(3), np.zeros(3), False  # crossed : le joueur de gauche est le second de l'équipe
+        for a, b in zip(cuts, cuts[1:]):
+            near = points[a]["near_team"] == team
+            pairs, swap = features[a:b, :2] if near else features[a:b, 2:], "near_swap" if near else "far_swap"
+            second = _sort_out(pairs)
+            sign = np.where(second, -1, 1)[:, None]
+            gaps = (pairs[:, 0, :3] - pairs[:, 1, :3]) * sign
+            gaps = gaps[np.isfinite(gaps).all(1)]
+            gap = np.median(gaps, 0) if len(gaps) else np.zeros(3)
+            spread = SHADE**2 + 1.6 * gaps.var(0) / len(gaps) if len(gaps) > 2 else np.full(3, 1e6)
+            told = [i for i in range(a, b) if (points[i].get("named") or 0) & team]  # quelqu'un l'a dit
+            if told:
+                says = {i: bool(points[i][swap]) != bool(second[i - a]) for i in told}
+                crossed = says[told[-1]]
+            else:
+                says, before = {}, crossed
+                proof = 2 * float((gap * known / np.maximum(weight, 1e-9) / (spread + 1 / np.maximum(weight, 1e-9))).sum()) if weight.any() else 0.0
+                trust = proof + (-KEEP if before else KEEP) if a else KEEP
+                crossed = trust < 0
+                if abs(trust) < UNSURE:
+                    points[a]["doubt"] |= team
+            for i in range(a, b):
+                if i not in says and not points[i].get("locked"):
+                    side = says[min(told, key=lambda k: abs(k - i))] if told else crossed
+                    points[i][swap] = bool(second[i - a]) != side
+            known, weight = known + (-gap if crossed else gap) / spread, weight + 1 / spread
 
 
 def _viterbi(cost: np.ndarray, switch: float = 6) -> list[int]:

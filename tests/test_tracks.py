@@ -3,6 +3,7 @@ import pytest
 
 from padel.detect import lab, merge
 from padel.tracks import (
+    _name,
     Follower, Tracks, activity, compare, follow, identify, movement, players_of, split_rallies, unfinished,
 )  # fmt: skip
 from simulate import SHIRTS, Match, Realistic, unhurried
@@ -119,6 +120,49 @@ def test_a_side_change_inside_an_extract_belongs_to_the_next_game(tracks):
     points[2].update(start=points[2]["end"] - 6, end=MATCH.rallies[3][1])
     identify(tracks, points)
     assert [p["near_team"] for p in points] == [1, 1, 1, 2]
+
+
+def teammates(looks, seed=0):
+    """Deux équipes sur plusieurs périodes. `looks` : pour l'équipe 1, qui est à gauche à chaque période, 1 ou 2."""
+    rng, shirts = np.random.default_rng(seed), {1: (10, 3, -14), 2: (10, 7, -23), 3: (11, 20, -42), 4: (18, 47, 13)}
+    points, features, truth = [], [], []
+    for turn, left in enumerate(looks):
+        for _ in range(20):
+            ours, theirs = [left, 3 - left], [3, 4]
+            who = ours + theirs if turn % 2 == 0 else theirs + ours
+            features.append([[*(np.array(shirts[n]) + rng.normal(0, 3, 3)), (2.5, 7.5)[k % 2] + rng.normal(0, 0.8)] for k, n in enumerate(who)])
+            points.append({"near_team": 1 + turn % 2})
+            truth.append(who)
+    return points, np.array(features), truth
+
+
+def test_partners_who_swap_places_are_told_apart_by_color():
+    points, features, truth = teammates([1, 2, 2, 1])
+    _name(points, features)
+    assert [players_of(p) for p in points] == truth
+    assert not any(p["doubt"] for p in points)
+
+
+def test_partners_dressed_alike_keep_their_places_and_nobody_is_asked():
+    points, features, truth = teammates([1, 1, 1])
+    for i in range(len(points)):  # mêmes couleurs pour les deux
+        first = 0 if points[i]["near_team"] == 1 else 2
+        features[i, first : first + 2, :3] = np.random.default_rng(i).normal((10, 3, -14), 3, (2, 3))
+    _name(points, features)
+    assert [players_of(p) for p in points] == truth and not any(p["doubt"] for p in points)
+
+
+def test_what_someone_said_wins_and_a_doubt_is_asked():
+    points, features, truth = teammates([1, 2, 2])
+    for i in range(20):  # au début, l'écart se voit à peine : la suite ne permet plus de trancher
+        features[i, :2, 2] = -18 + np.array([1.1, -1.1]) * 1.2 + np.random.default_rng(i).normal(0, 1, 2)
+        features[i, :2, 1] = 5
+    _name(points, features)
+    assert [i for i, p in enumerate(points) if p["doubt"]] == [20] and points[20]["doubt"] == 1
+    points[25].update(near_swap=points[25]["near_swap"], far_swap=not points[25]["far_swap"], named=1)  # « non, c'est l'inverse »
+    said = players_of(points[25])
+    _name(points, features)
+    assert not points[20]["doubt"] and players_of(points[25]) == said and all(players_of(p) == said for p in points[20:40])
 
 
 def test_locked_and_forced_sides_are_respected(tracks):
