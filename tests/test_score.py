@@ -104,6 +104,21 @@ def test_a_wrong_winner_is_doubted_never_changed():
     assert "issue" in [a["kind"] for a in board["alerts"]] and clips[-5].winner == 1
 
 
+def test_a_server_out_of_turn_questions_the_game_before():
+    """Fin de set : si le dernier point est mal noté, le set continue et l'ordre des serveurs casse. On le montre."""
+    clips = match(["AAAA", "BBBB", "AAAA", "BBBB", "AAAA", "AAAA", "AAAA", "AAAA"])  # 6-2
+    for server, _ in ((2, 0), (3, 0), (1, 0)):  # au set suivant, l'équipe change l'ordre de ses serveurs
+        t = 30.0 * len(clips) + 10
+        clips += [Clip(len(clips) + k, t + 30 * k, t + 30 * k + 12, 0, serves=[Serve(t + 30 * k + 1, server, k % 2)]) for k in range(4)]
+    board, last = read(clips), clips[31]
+    assert board["sets"] == [[6, 2]] and not board["alerts"]
+    last.winner = 1
+    assert ("issue", 31, False) in [(a["kind"], a["id"], a["settled"]) for a in read(clips)["alerts"]]
+    last.sure = True  # confirmé : on n'en reparle plus, et rien ne le contredit
+    board = read(clips)
+    assert "issue" not in [a["kind"] for a in board["alerts"]] and board["points"][31]["winner"] == 1
+
+
 def test_a_missed_first_ball_is_not_a_double_fault():
     clips = match(GAMES)
     truth, at = read(clips), clips[8]

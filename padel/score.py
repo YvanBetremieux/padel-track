@@ -19,6 +19,7 @@ DOUBTFUL = 0.8  # en dessous, un extrait que personne n'a vérifié n'est peut-�
 # Ce que coûte chaque entorse. Une issue notée par quelqu'un vaut plus que ce que le logiciel croit voir.
 FLIPPED, SKIPPED, TWICE = 4.0, 5.0, 1.0  # issue inversée, extrait qui n'est pas un point, ou qui répète le précédent
 HIDDEN, GLIMPSED, INSIDE = 4.0, 1.2, 0.0  # point oublié sans indice, avec un service lu, dans un extrait qui en a deux
+CONFIRMED = 20.0  # issue inversée alors que quelqu'un l'a confirmée
 ORDER, UNKNOWN = 4.0, 0.7  # serveur hors de son tour ; gagnant inconnu
 FALSE = 3.0  # double faute qui n'était que la première balle
 
@@ -39,7 +40,7 @@ class Clip:
 
     `fault` : double faute, donc perdue par le serveur. `checked` : quelqu'un a vérifié que c'est bien un point.
     Sinon, `real` est la probabilité que c'en soit un. `chance` : probabilité que l'équipe 0 le gagne, d'après la balle.
-    `sure` : quelqu'un a répondu que c'est un vrai point, et un nouveau. `let` : point à remettre, qui ne compte pour personne.
+    `sure` : quelqu'un a répondu que c'est un vrai point, et un nouveau, ou a confirmé son gagnant. `let` : point à remettre, qui ne compte pour personne.
     """
 
     id: int
@@ -178,7 +179,7 @@ def _run(slots: list[_Slot], golden: bool, known: bool):
                 if noted is None:
                     price = UNKNOWN - log(2 * (1 - chance if w else chance))
                 else:
-                    price = FLIPPED * (w != noted)
+                    price = (CONFIRMED if slot.clip.sure else FLIPPED) * (w != noted)
                 options += [(seen + price + more, to, w) for more, to in after(here, w, golden)]
             for cost, to, winner in options:
                 arcs.append((state, here, to, cost, winner))
@@ -299,6 +300,12 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
                 "games": list(to[4:6]) if to[6] == here[6] else list(to[6][-1]), "set": len(here[6]),
                 "likely": round(likely, 3), "sure": sure("games", here[4:]) and likely >= CERTAIN, "tie": here[4] == here[5] == 6,
             })  # fmt: skip
+            # Un serveur hors de son tour en plein set : le gagnant du jeu qui vient de finir est peut-être faux.
+            turn, last = MATE[here[3]], next((c for c in clips if game["clips"] and c.id == game["clips"][-1]), None)
+            known_ = {a["id"] for a in out["alerts"] if a["kind"] == "issue"}
+            if turn and to[6] == here[6] and to[2] != turn and last and not last.sure and last.id not in known_:
+                out["alerts"].append({"kind": "issue", "t": round(last.start, 1), "id": last.id, "game": len(out["games"]) - 1,
+                                      "serves": to[2], "turn": turn})  # fmt: skip
             game, inside = {"clips": [], "from": None}, defaultdict(int)
         state, so_far = to, coming
     # Le même joueur ressert du même côté juste après : le point a peut-être été remis.
@@ -308,7 +315,9 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
         alert["again"] = alert["id"] in again
     for alert in out["alerts"]:  # dans un jeu dont le score est sûr, ce doute ne change plus rien
         game_ = out["games"][alert["game"]] if alert["game"] < len(out["games"]) else None
-        alert["settled"] = bool(game_ and game_["sure"])
+        # Sauf si c'est son dernier point : celui qui le gagne gagne le jeu.
+        final = alert["kind"] == "issue" and game_ and alert["id"] == game_["clips"][-1]
+        alert["settled"] = bool(game_ and game_["sure"] and not final)
     out["sets"] = [list(s) for s in state[6]]
     rival = min((cost for s, cost in so_far.items() if (s[:2], s[4:]) != (state[:2], state[4:])), default=1e9)
     out["now"] = {"server": server_of(state) or None, "call": _call(state, golden), "games": list(state[4:6]),
@@ -328,6 +337,6 @@ def _doubts(slot: _Slot, winner: int | None, here: tuple, main: bool, sure: bool
         return say("faux", sure=real < 0.5)
     if winner is None:
         return say("premiere" if slot.fault else "double") if slot.clip.checked else []
-    if slot.winner is not None and winner != slot.winner:
+    if slot.winner is not None and winner != slot.winner and not slot.clip.sure:
         return say("issue")
     return []

@@ -87,7 +87,7 @@ export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
     double: (a) => ['Cet extrait est-il un nouveau point ?', a.again ? AGAIN : 'Il répète peut-être le précédent.', ['Oui, c’est un nouveau point', 'keep'], ['Non, le supprimer', 'drop']],
     premiere: () => ['Est-ce vraiment une double faute ?', 'Le même joueur ressert du même côté juste après : ce n’était peut-être que la première balle.', ['Oui, c’en est une', 'keep'], ['Non, supprimer l’extrait', 'drop']],
     deux: (a) => ['Y a-t-il deux points dans cet extrait ?', `Si oui, place la vidéo entre les deux et coupe avec C, même si le premier a été remis${a.winner === null || a.winner === undefined ? '' : `. Le premier serait${by(a).slice(1)}`}.`],
-    issue: () => ['Qui gagne ce point ?', 'Le jeu ne tombe pas juste avec ce qui est noté.'],
+    issue: (a) => ['Qui gagne ce point ?', a.turn ? `C’est le dernier du jeu. Juste après, ${names()[a.serves - 1]} sert, alors que c’était au tour de ${names()[a.turn - 1]} : le jeu est peut-être à l’autre équipe.` : 'Le jeu ne tombe pas juste avec ce qui est noté.'],
   };
   function show(a) {
     now = a ?? null;
@@ -110,6 +110,7 @@ export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
     key(key) {
       if (!now) return null;
       const [, , yes, no] = say[now.kind](now);
+      if (now.kind === 'issue' && 'ty'.includes(key)) return answer(`team${'ty'.indexOf(key)}`);
       return key === 'Enter' ? next : key === 'o' && yes ? answer(yes[1]) : key === 'n' && no ? answer(no[1]) : key === 'e' && replays(now) ? answer('let') : key === 'o' || key === 'n' ? () => {} : null;
     },
     /** Dans le résumé : une phrase et un bouton, quel que soit leur nombre. */
@@ -128,7 +129,7 @@ export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
       const [ask, why, yes, no] = say[now.kind](now), again = replays(now), answers = [yes, no, again].filter(Boolean).length, count = left().filter((a) => id(a) !== id(now)).length + 1;
       return h('div', { class: 'asking stack', style: { gap: '8px' } },
         h('b', {}, ask), h('span', { class: 'muted small' }, why),
-        now.kind === 'issue' && choice(now),
+        now.kind === 'issue' && choice(now, (_, team) => answer(`team${team}`)()),
         answers > 0 && h('div', { class: answers > 2 ? 'choices three' : 'choices two' }, yes && h('button', { onclick: answer(yes[1]) }, h('span', {}, yes[0]), h('kbd', {}, 'O')), no && h('button', { onclick: answer(no[1]) }, h('span', {}, no[0]), h('kbd', {}, 'N')),
           again && h('button', { onclick: answer('let') }, h('span', {}, 'Point à remettre'), h('kbd', {}, 'E'))),
         longer?.(),

@@ -34,8 +34,8 @@ export function handView(root, video, { refresh, go }) {
   const check = doubts(() => video.players, {
     visit: (a) => { if (find(a.id)) return open(find(a.id)); target = null; player.seek(Math.max(0, a.t - 3)); draw(); }, redraw: () => draw(), missing: 'clique sur « Arrêter », puis découpe-le',
     // La découpe à la main ajoute elle-même une seconde de chaque côté.
-    act: (what, a) => answered({ add: ['cut', { start: a.span?.[0] + 1, end: a.span?.[1] - 1 }], nothing: ['nothing', { at: a.t }], drop: ['delete', { id: a.id }], keep: ['set', { id: a.id, sure: true }], let: ['set', { id: a.id, outcome: LET }] }[what]),
-    choice: (a) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
+    act: (what, a) => answered({ add: ['cut', { start: a.span?.[0] + 1, end: a.span?.[1] - 1 }], nothing: ['nothing', { at: a.t }], drop: ['delete', { id: a.id }], keep: ['set', { id: a.id, sure: true }], let: ['set', { id: a.id, outcome: LET }], team0: ['set', { id: a.id, winner: 0, sure: true }], team1: ['set', { id: a.id, winner: 1, sure: true }] }[what]),
+    choice: (a, choose) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
   });
   const answered = ([action, body]) => push(async () => { accept(await edit(action, body)); check.follow(); });
   const accept = (data) => { ({ points, score, can_undo: canUndo } = data); check.set(score); if (!find(target)) target = null; draw(); };

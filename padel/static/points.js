@@ -85,9 +85,11 @@ export function pointsView(root, video, { refresh, go }) {
       add: () => send('add', { at: a.span[0], end: a.span[1] }, false), nothing: () => send('nothing', { at: a.t }, false),
       drop: () => send('delete', { id: a.id }, false), keep: () => send('set', { id: a.id, sure: true }, false),
       let: () => send('set', { id: a.id, outcome: LET }, false),
+      // Une réponse à un doute confirme, même si c'est ce qui était déjà noté.
+      team0: () => send('set', { id: a.id, winner: 0, sure: true }, false), team1: () => send('set', { id: a.id, winner: 1, sure: true }, false),
     })[what](); },
     longer: () => tooShort(),
-    choice: (a) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
+    choice: (a, choose) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
   });
   const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning, aside, winners } = data); check.set(score); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length, winners); draw(); };
 
