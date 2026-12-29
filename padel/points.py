@@ -13,6 +13,7 @@ from padel.tracks import (
 )  # fmt: skip
 
 OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": "Faute provoquée", "double_faute": "Double faute"}
+LET = "a_remettre"  # point rejoué : balle d'un autre terrain, doute sur une balle. Il ne compte pour personne
 FIELDS = (
     "id", "start", "end", "status", "manual", "player", "outcome", "forced_by", "first_fault", "server", "score",
     "winner", "sure", "near_team", "near_swap", "far_swap", "locked",
@@ -370,6 +371,11 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
 
 def _agree(point: dict, body: dict) -> None:
     """Le gagnant et l'issue disent la même chose. Sinon, c'est ce qui vient d'être noté qui compte."""
+    if point["outcome"] == LET:
+        if body.get("player") is None and body.get("winner") is None:
+            point.update(player=None, winner=None)
+            return
+        point["outcome"] = None
     told = winner(point)
     if body.get("winner") is not None and body["winner"] != told:
         point.update(player=None, outcome=None)
@@ -378,7 +384,7 @@ def _agree(point: dict, body: dict) -> None:
 
 
 def _known(point: dict) -> None:
-    if point["player"] not in (None, 1, 2, 3, 4) or point["outcome"] not in (None, *OUTCOMES):
+    if point["player"] not in (None, 1, 2, 3, 4) or point["outcome"] not in (None, LET, *OUTCOMES):
         raise BadEdit("Joueur ou issue inconnus.")
     if point.get("winner") not in (None, 0, 1):
         raise BadEdit("Équipe inconnue.")
@@ -580,7 +586,7 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
             read = [*read[:-1], score.Serve(p["start"], p["player"], side)]
         clips.append(score.Clip(p["id"], p["start"], p["end"], winner(p), p["server"], p["score"], read, fault,
                                 p["status"] == "valide" or bool(p["manual"]),
-                                told.get(p["id"], {}).get("chance", 0.5), _real([seen[k][0] for k in mine], bool(seen)), bool(p["sure"])))  # fmt: skip
+                                told.get(p["id"], {}).get("chance", 0.5), _real([seen[k][0] for k in mine], bool(seen)), bool(p["sure"]), p["outcome"] == LET))  # fmt: skip
     limit = points[-1]["end"] if points else 0
     loose = [serve(k, min(points, key=lambda p: abs(p["start"] - seen[k][0].start))) for k in free if seen[k][0].start < limit]
     video = get_video(c, video_id)
@@ -612,8 +618,8 @@ def _questions(board: dict, points: dict[int, dict]) -> dict[str, list[int]]:
 
 
 def counted(c: sqlite3.Connection, video_id: int, board: dict) -> list[dict]:
-    """Points du match : ceux que quelqu'un a validés, et les autres quand le score les prend pour des points."""
-    points = played(c, video_id, "propose", "valide")
+    """Points du match : ceux que quelqu'un a validés, et les autres quand le score les prend pour des points. Sans ceux à remettre."""
+    points = [p for p in played(c, video_id, "propose", "valide") if p["outcome"] != LET]
     return [p for p in points if p["status"] == "valide" or p["manual"] or board["points"][p["id"]]["real"] >= 0.5]
 
 
@@ -668,6 +674,7 @@ def stats(c: sqlite3.Connection, video_id: int) -> dict:
         "players": players,
         "teams": teams,
         "points": len(points),
+        "remis": sum(p["outcome"] == LET for p in played(c, video_id, "propose", "valide")),
         "a_valider": sum(p["status"] == "propose" for p in points),
         "sans_gagnant": sum(winner(p) is None for p in points),
         "sans_issue": sum(not (p["player"] and p["outcome"]) for p in points),

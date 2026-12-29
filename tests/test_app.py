@@ -192,6 +192,26 @@ def test_the_winner_can_be_told_in_one_click(client, clip):
     assert client.post(f"{url}/points/undo", json={}).json()["points"][0]["winner"] == 0
 
 
+def test_a_replayed_point_is_kept_but_not_counted(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    first, *others = client.get(f"{url}/points").json()["points"]
+
+    def put(**body):
+        point = client.post(f"{url}/points/set", json={"id": first["id"], **body}).json()["points"][0]
+        return point["winner"], point["player"], point["outcome"]
+
+    assert put(player=1) and put(outcome="gagnant") == (0, 1, "gagnant")
+    assert put(outcome="a_remettre") == (None, None, "a_remettre")
+    client.post(f"{url}/points/validate", json={"id": first["id"]})
+    stats = client.get(f"{url}/stats").json()
+    assert stats["remis"] == 1 and stats["points"] == len(others) and stats["teams"] == [0, 0]
+    assert len(client.get(f"{url}/points.csv").text.splitlines()) == 1 + len(others)
+    assert first["id"] not in sum(stats["score"]["ask"].values(), [])
+    assert put(winner=1) == (1, None, None)  # finalement, il compte
+    assert put(outcome="a_remettre")[2] == "a_remettre" and put(player=3) == (None, 3, None)
+
+
 def test_an_extract_confirmed_as_a_point_stays_confirmed(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}/points"

@@ -82,6 +82,20 @@ def test_the_same_point_twice():
     assert board["points"][99]["counts"] and 99 not in [a["id"] for a in board["alerts"]]
 
 
+def test_a_replayed_point_counts_for_nobody():
+    clips = match(GAMES)
+    truth, at = read(clips), clips[8]
+    first = Clip(99, at.start - 14, at.start - 4, None, serves=[Serve(at.start - 13, at.serves[0].player, at.serves[0].side)])
+    clips.insert(8, first)
+    alerts = read(clips)["alerts"]
+    assert [(a["kind"], a["id"], a["again"]) for a in alerts] == [("double", 99, True)]
+    first.let = True
+    board = read(clips)
+    assert board["alerts"] == [] and not board["points"][99]["counts"] and board["points"][99]["server"] == at.serves[0].player
+    assert board["points"][99]["call"] == board["points"][at.id]["call"] == truth["points"][at.id]["call"]
+    assert [g["games"] for g in board["games"]] == [g["games"] for g in truth["games"]]
+
+
 def test_a_wrong_winner_is_doubted_never_changed():
     clips = match(GAMES)
     clips[-1].winner = 1  # la balle de jeu, alors qu'un autre jeu commence ensuite

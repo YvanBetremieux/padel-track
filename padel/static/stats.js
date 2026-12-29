@@ -25,6 +25,7 @@ export function statsView(root, video, { refresh }) {
         h('p', { class: 'muted small' }, `${s.points} point${s.points > 1 ? 's' : ''}`, !s.a_valider ? '' : s.a_valider === s.points ? ', pas encore validés' : `, dont ${s.a_valider} pas encore validé${s.a_valider > 1 ? 's' : ''}`, '.',
           s.sans_gagnant ? ` ${s.sans_gagnant} sans gagnant confirmé, non compté${s.sans_gagnant > 1 ? 's' : ''} ci-dessus.` : '',
           s.sans_issue ? ` ${s.sans_issue} sans joueur ou sans issue, non compté${s.sans_issue > 1 ? 's' : ''} ci-dessous.` : '',
+          s.remis ? ` ${s.remis} point${s.remis > 1 ? 's' : ''} remis, non compté${s.remis > 1 ? 's' : ''}.` : '',
           s.premieres_ratees ? ` ${s.premieres_ratees} ${s.premieres_ratees > 1 ? 'ont' : 'a'} commencé par une première balle ratée.` : '')),
       games(s, video.players, async (on) => { await api(`videos/${video.id}/point-en-or`, { on }); await load(); }),
       h('div', { class: 'panel scroll' }, h('table', {},

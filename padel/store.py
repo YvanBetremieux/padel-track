@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS points (
     status TEXT NOT NULL DEFAULT 'propose',  -- propose, valide, supprime ; rien : pas de point à cet instant, quelqu'un l'a dit
     manual INTEGER NOT NULL DEFAULT 0,
     winner INTEGER,                          -- équipe qui gagne, 0 ou 1, quand on n'a dit que ça
-    player INTEGER, outcome TEXT,            -- gagnant, directe, provoquee, double_faute ; une faute est au joueur qui la commet
+    player INTEGER, outcome TEXT,            -- gagnant, directe, provoquee, double_faute, a_remettre ; une faute est au joueur qui la commet
     forced_by INTEGER,                       -- adversaire qui a provoqué la faute, si on l'a dit
     first_fault INTEGER NOT NULL DEFAULT 0,  -- première balle de service ratée
     server INTEGER, score TEXT,              -- serveur, et score avant ce point, quand on les a corrigés

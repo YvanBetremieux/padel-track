@@ -39,7 +39,7 @@ class Clip:
 
     `fault` : double faute, donc perdue par le serveur. `checked` : quelqu'un a vérifié que c'est bien un point.
     Sinon, `real` est la probabilité que c'en soit un. `chance` : probabilité que l'équipe 0 le gagne, d'après la balle.
-    `sure` : quelqu'un a répondu que c'est un vrai point, et un nouveau.
+    `sure` : quelqu'un a répondu que c'est un vrai point, et un nouveau. `let` : point à remettre, qui ne compte pour personne.
     """
 
     id: int
@@ -54,6 +54,7 @@ class Clip:
     chance: float = 0.5
     real: float = 0.95
     sure: bool = False
+    let: bool = False
 
 
 @dataclass
@@ -122,7 +123,7 @@ def _slots(clips: list[Clip], loose: list[Serve], nothing: list[float] = ()) -> 
         if last and not between and not empty:
             blind = 1 + min(int(gap // 90), 5)  # après une longue absence, plusieurs points ont pu passer
             out += [_Slot(None, last.end + gap / 2, HIDDEN if blind == 1 else 2.5, 0.0) for _ in range(blind)]
-        for s in clip.serves[:-1]:
+        for s in clip.serves[:-1] if not clip.let else ():
             out.append(_Slot(clip, s.t, INSIDE, 1.5, serve=s))
         twice = last is not None and clip.start < last.end - 0.5 and not clip.serves
         main = clip.serves[-1] if clip.serves else None
@@ -166,6 +167,10 @@ def _run(slots: list[_Slot], golden: bool, known: bool):
             here = _set(state, slot.score) if slot.score else state
             options = [(slot.gone, here, None)]
             seen = _seen(slot, here, golden) + slot.there
+            if slot.clip and slot.clip.let:  # joué, donc au tour du bon serveur, mais le score ne bouge pas
+                arcs.append((state, here, here, seen, None))
+                coming[here] = min(coming.get(here, 1e9), so_far + seen)
+                continue
             noted, chance = slot.winner, slot.clip.chance if slot.clip else 0.5
             if noted is None and slot.fault and (server := server_of(here)):
                 noted = 1 - (server - 1) // 2
@@ -296,6 +301,11 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
             })  # fmt: skip
             game, inside = {"clips": [], "from": None}, defaultdict(int)
         state, so_far = to, coming
+    # Le même joueur ressert du même côté juste après : le point a peut-être été remis.
+    turn = lambda serves, k: (serves[k].player, serves[k].side) if serves and serves[k].side is not None else None
+    again = {a.id for a, b in zip(clips, clips[1:]) if turn(a.serves, -1) and turn(a.serves, -1) == turn(b.serves, 0)}
+    for alert in out["alerts"]:
+        alert["again"] = alert["id"] in again
     for alert in out["alerts"]:  # dans un jeu dont le score est sûr, ce doute ne change plus rien
         game_ = out["games"][alert["game"]] if alert["game"] < len(out["games"]) else None
         alert["settled"] = bool(game_ and game_["sure"])
@@ -310,6 +320,8 @@ def _doubts(slot: _Slot, winner: int | None, here: tuple, main: bool, sure: bool
     say = lambda kind, **more: [{"kind": kind, "t": round(slot.t, 1), "id": slot.clip.id if slot.clip else None, **more}]
     if slot.clip is None:
         return say("oublie", winner=winner if sure else None) if winner is not None else []
+    if slot.clip.let:
+        return []
     if not main:
         return say("deux", winner=winner if sure else None) if winner is not None else []
     if not slot.clip.checked and real < DOUBTFUL:

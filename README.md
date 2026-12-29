@@ -45,6 +45,7 @@ Deux façons de découper un match : laisser le logiciel proposer les points (é
 | `Entrée` | valider et passer au suivant |
 | `O` `N` | pendant la vérification du score : oui, non (`Entrée` passe au suivant) |
 | `⌫` `Z` | supprimer, annuler |
+| `E` | point à remettre (balle d'un autre terrain, doute sur une balle) : il ne compte pour personne |
 | `L` `R` | allonger la fin d'1 s (pendant une question : `I` et `L` ajoutent 3 s au début et à la fin, si le clip est trop court pour voir qui gagne), la rogner d'une demi-seconde (le début se règle à la souris) |
 | `I` `O` | début ici, fin ici ; si le reste de l'extrait contient un autre point, il est ajouté à la liste |
 | `C` `F` `A` | couper, fusionner avec le suivant, ajouter un point |

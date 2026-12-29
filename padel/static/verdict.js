@@ -1,5 +1,5 @@
 // Qui joue la dernière balle, et comment le point se finit : boutons, touches et résumé, partagés par les vues.
-import { COLORS, h, number, OUTCOMES } from './base.js';
+import { COLORS, h, LET, number, OUTCOMES } from './base.js';
 import { teams } from './score.js';
 
 export const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee', s: 'double_faute' };
@@ -26,7 +26,7 @@ export function winner(p) {
 
 /** Ce que le logiciel propose : l'équipe, à quel point il y croit, et pourquoi. */
 export function proposal(point, now, names) {
-  if (!point || !now || winner(point) !== null || point.outcome === 'double_faute') return null;
+  if (!point || !now || winner(point) !== null || ['double_faute', LET].includes(point.outcome)) return null;
   const team = now.chance >= 0.5 ? 0 : 1, trust = Math.max(now.chance, 1 - now.chance), who = teams(names);
   const seen = { sol: (n) => `la balle a rebondi chez ${who[n]} sans revenir`, vitre: (n) => `la balle est sortie sans rebondir, jouée par ${who[n]}`, vol: (n) => `la balle est partie chez ${who[n]} et je l’ai perdue de vue` };
   const why = now.ball && `${seen[now.ball.how](now.ball.loser)}.`;
@@ -39,6 +39,7 @@ export function proposal(point, now, names) {
 /** Ce que fait cette touche si elle désigne un joueur, une issue ou un provoqueur. */
 export function verdictKey({ digit, key }, { choose, force, fault }) {
   if (key === 'b') return fault;
+  if (key === 'e') return () => choose('outcome', LET);
   if (key === 't' || key === 'y') return () => choose('winner', key === 't' ? 0 : 1);
   if (digit > 4) return () => force(digit - 5);
   if (digit) return () => choose('player', digit);
@@ -68,13 +69,17 @@ export function verdict(point, names, { off = !point, choose, fault, now = null 
     forcers(point).length > 0 && h('div', { class: 'choices two' }, forcers(point).map((n, rank) => h('button', { style: { '--c': COLORS[n] }, 'aria-pressed': String(point.forced_by === n), onclick: () => choose('forced_by', n) },
       h('span', { class: 'who' }, names[n - 1]), h('kbd', {}, rank + 5)))),
     h('div', { class: 'choices ends' }, h('button', { disabled: off || point?.outcome === 'double_faute', title: 'Le point a commencé par un premier service raté. L’extrait montre la seconde balle.', 'aria-pressed': String(secondBall(point)), onclick: fault },
-      h('span', {}, '1re balle ratée'), h('kbd', {}, 'B'))),
+      h('span', {}, '1re balle ratée'), h('kbd', {}, 'B')), replayed(point, choose, off)),
   ];
 }
 
+/** Point à remettre : une balle d'un autre terrain, un doute sur une balle. */
+export const replayed = (point, choose, off = !point) => h('button', { disabled: off, title: 'Le point est rejoué : il ne compte pour personne, et le même joueur ressert du même côté.', 'aria-pressed': String(point?.outcome === LET), onclick: () => choose('outcome', LET) },
+  h('span', {}, 'À remettre'), h('kbd', {}, 'E'));
+
 /** Ce qu'on sait du point dans la liste : le joueur, et dessous l'issue. Sinon sa durée. */
 export function tag(p, names) {
-  const end = p.forced_by ? `Provoquée par ${names[p.forced_by - 1]}` : OUTCOMES[p.outcome];
+  const end = p.forced_by ? `Provoquée par ${names[p.forced_by - 1]}` : p.outcome === LET ? 'À remettre' : OUTCOMES[p.outcome];
   const issue = p.first_fault && p.outcome !== 'double_faute' ? [end, end ? '2e balle' : 'Sur 2e balle'].filter(Boolean).join(', ') : end;
   return h('span', { class: 'tag', title: issue },
     p.player && h('span', { style: { color: COLORS[p.player] } }, names[p.player - 1]),

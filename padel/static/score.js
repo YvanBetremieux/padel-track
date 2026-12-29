@@ -66,13 +66,16 @@ export function questions(score, ask) {
     h('div', {}, h('button', { class: games.length ? 'main' : '', onclick: ask }, games.length ? `Répondre à ${games.length} question${s(games.length)}` : 'Lever les doutes')));
 }
 
+const AGAIN = 'Le même joueur ressert du même côté juste après : le point a peut-être été remis.';
+
 /**
  * Les endroits où le score doute, un à la fois. `visit` montre l'endroit, `act(quoi, doute)` applique une réponse
- * (add, nothing, drop, keep), `names` rend les joueurs, `choice` dessine les deux équipes, `redraw` redessine la page,
+ * (add, nothing, drop, keep, let), `names` rend les joueurs, `choice` dessine les deux équipes, `redraw` redessine la page,
  * `longer` rend les boutons qui allongent un clip trop court, `missing` dit comment ajouter soi-même un point oublié.
  */
 export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
   let score = null, now = null, all = false, passed = [];
+  const replays = (a) => a.id && a.kind !== 'deux'; // un extrait qui contient deux points se coupe d'abord
   const id = (a) => `${a.kind} ${a.id ?? a.t}`, by = (a) => (a.winner === null || a.winner === undefined ? '' : `, gagné par ${teams(names())[a.winner]}`);
   // D'abord ce qui se corrige d'une touche, puis les extraits douteux, puis les points oubliés dont on ne voit aucune trace.
   const rank = (a) => (a.kind === 'faux' ? 1 : a.kind === 'oublie' && !a.span ? 2 : 0);
@@ -80,10 +83,10 @@ export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
   const left = () => open().filter((a) => !passed.includes(id(a)));
   const say = {
     oublie: (a) => ['Un point a-t-il été oublié ici ?', `Le compte tombe juste avec un point de plus${by(a)}.${a.span ? '' : ` Si tu le vois, ${missing}.`}`, a.span && ['Oui, l’ajouter', 'add'], [a.span ? 'Non, ce n’est pas un point' : 'Il ne manque rien ici', 'nothing']],
-    faux: (a) => ['Est-ce un point ?', a.sure ? 'Je pense que non.' : 'Je ne suis pas sûr.', ['Oui, c’est un point', 'keep'], ['Non, le supprimer', 'drop']],
-    double: () => ['Cet extrait est-il un nouveau point ?', 'Il répète peut-être le précédent.', ['Oui, c’est un nouveau point', 'keep'], ['Non, le supprimer', 'drop']],
+    faux: (a) => ['Est-ce un point ?', a.again ? AGAIN : a.sure ? 'Je pense que non.' : 'Je ne suis pas sûr.', ['Oui, c’est un point', 'keep'], ['Non, le supprimer', 'drop']],
+    double: (a) => ['Cet extrait est-il un nouveau point ?', a.again ? AGAIN : 'Il répète peut-être le précédent.', ['Oui, c’est un nouveau point', 'keep'], ['Non, le supprimer', 'drop']],
     premiere: () => ['Est-ce vraiment une double faute ?', 'Le même joueur ressert du même côté juste après : ce n’était peut-être que la première balle.', ['Oui, c’en est une', 'keep'], ['Non, supprimer l’extrait', 'drop']],
-    deux: (a) => ['Y a-t-il deux points dans cet extrait ?', `Si oui, place la vidéo entre les deux et coupe avec C${a.winner === null || a.winner === undefined ? '' : `. Le premier serait${by(a).slice(1)}`}.`],
+    deux: (a) => ['Y a-t-il deux points dans cet extrait ?', `Si oui, place la vidéo entre les deux et coupe avec C, même si le premier a été remis${a.winner === null || a.winner === undefined ? '' : `. Le premier serait${by(a).slice(1)}`}.`],
     issue: () => ['Qui gagne ce point ?', 'Le jeu ne tombe pas juste avec ce qui est noté.'],
   };
   function show(a) {
@@ -107,7 +110,7 @@ export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
     key(key) {
       if (!now) return null;
       const [, , yes, no] = say[now.kind](now);
-      return key === 'Enter' ? next : key === 'o' && yes ? answer(yes[1]) : key === 'n' && no ? answer(no[1]) : key === 'o' || key === 'n' ? () => {} : null;
+      return key === 'Enter' ? next : key === 'o' && yes ? answer(yes[1]) : key === 'n' && no ? answer(no[1]) : key === 'e' && replays(now) ? answer('let') : key === 'o' || key === 'n' ? () => {} : null;
     },
     /** Dans le résumé : une phrase et un bouton, quel que soit leur nombre. */
     brief() {
@@ -122,11 +125,12 @@ export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
     },
     /** Sous la vidéo : la question en cours. */
     card() {
-      const [ask, why, yes, no] = say[now.kind](now), count = left().filter((a) => id(a) !== id(now)).length + 1;
+      const [ask, why, yes, no] = say[now.kind](now), again = replays(now), answers = [yes, no, again].filter(Boolean).length, count = left().filter((a) => id(a) !== id(now)).length + 1;
       return h('div', { class: 'asking stack', style: { gap: '8px' } },
         h('b', {}, ask), h('span', { class: 'muted small' }, why),
         now.kind === 'issue' && choice(now),
-        (yes || no) && h('div', { class: 'choices two' }, yes && h('button', { onclick: answer(yes[1]) }, h('span', {}, yes[0]), h('kbd', {}, 'O')), no && h('button', { onclick: answer(no[1]) }, h('span', {}, no[0]), h('kbd', {}, 'N'))),
+        answers > 0 && h('div', { class: answers > 2 ? 'choices three' : 'choices two' }, yes && h('button', { onclick: answer(yes[1]) }, h('span', {}, yes[0]), h('kbd', {}, 'O')), no && h('button', { onclick: answer(no[1]) }, h('span', {}, no[0]), h('kbd', {}, 'N')),
+          again && h('button', { onclick: answer('let') }, h('span', {}, 'Point à remettre'), h('kbd', {}, 'E'))),
         longer?.(),
         h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, `${count > 1 ? `Encore ${count}` : 'C’est le dernier'}, à ${clock(now.t)}. Z pour annuler une réponse.`),
           passed.length > 0 && h('button', { onclick: back }, 'Précédent'), h('button', { onclick: next }, 'Suivant', h('kbd', {}, 'Entrée')), h('button', { onclick: stop }, 'Arrêter')));

@@ -1,9 +1,9 @@
 // Étape 3 : valider les points au clavier.
-import { api, attempt, clock, fill, h, nextPoints, number, toast } from './base.js';
+import { api, attempt, clock, fill, h, LET, nextPoints, number, toast } from './base.js';
 import { ballPanel } from './ball.js';
 import { clipBar, controls, matchLine, matchStart, Player } from './player.js';
 import { called, doubts, gameTitle, questions, scoring } from './score.js';
-import { forcers, pressed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
+import { forcers, pressed, replayed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
 
 export function pointsView(root, video, { refresh, go }) {
   const player = new Player(video);
@@ -84,6 +84,7 @@ export function pointsView(root, video, { refresh, go }) {
     act: async (what, a) => { await turn; return ({
       add: () => send('add', { at: a.span[0], end: a.span[1] }, false), nothing: () => send('nothing', { at: a.t }, false),
       drop: () => send('delete', { id: a.id }, false), keep: () => send('set', { id: a.id, sure: true }, false),
+      let: () => send('set', { id: a.id, outcome: LET }, false),
     })[what](); },
     longer: () => tooShort(),
     choice: (a) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
@@ -137,6 +138,7 @@ export function pointsView(root, video, { refresh, go }) {
       winning(point, video.players, { choose, now: score.points[point.id] }),
       tooShort(),
       h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, `Encore ${left} question${left > 1 ? 's' : ''}. Z pour revenir sur une réponse.`),
+        replayed(point, choose),
         h('button', { onclick: () => { asking.skipped.add(current); ask(); } }, 'Je ne sais pas'),
         h('button', { onclick: () => send('delete', { id: point.id }, false).then(() => asking && ask()) }, 'Ce n’est pas un point'),
         h('button', { onclick: () => { asking = null; draw(); } }, 'Arrêter')));
@@ -206,7 +208,7 @@ export function pointsView(root, video, { refresh, go }) {
     if (body.outcome === 'double_faute' && !p.player && now?.server && now.sure_server) body.player = now.server; // c'est lui qui la commet
     if (key === 'winner' && winner(p) === value) { if (p.player && p.outcome) return; body.winner = null; }
     send('set', body).then(() => {
-      if (!waiting || !asking || current !== p.id || winner(find(p.id)) === null) return;
+      if (!waiting || !asking || current !== p.id || (winner(find(p.id)) === null && find(p.id)?.outcome !== LET)) return;
       answered();
     });
   };
