@@ -90,25 +90,28 @@ export function pointsView(root, video, { refresh, go }) {
   });
   const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning, aside, winners } = data); check.set(score); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length, winners); draw(); };
 
-  // Un clip coupé avant la fin du point ne dit pas qui gagne : on l'allonge sans quitter la question.
+  // Un clip coupé trop tôt ne dit pas qui gagne : on l'allonge, d'un côté ou de l'autre, sans quitter la question.
   const MORE = 3; // secondes ajoutées à chaque fois
-  const next = (p) => points[points.indexOf(p) + 1];
-  const room = (p) => (next(p)?.start ?? video.info.duration) - p.end;
-  /** Allonge la fin du clip, ou le réunit avec le suivant quand il le touche déjà. */
-  const longer = () => {
-    const id = current, joined = id && room(find(id)) < 0.05; // ce que disait le bouton au moment de l'appui
+  const beside = (p, edge) => points[points.indexOf(p) + (edge === 'end' ? 1 : -1)];
+  const room = (p, edge) => (edge === 'end' ? (beside(p, edge)?.start ?? video.info.duration) - p.end : p.start - (beside(p, edge)?.end ?? video.match_start));
+  /** Allonge le clip, ou le réunit avec son voisin quand il le touche déjà. */
+  const longer = (edge) => {
+    const id = current, joined = id && room(find(id), edge) < 0.05; // ce que disait le bouton au moment de l'appui
     turn = turn.then(() => {
-      const p = find(id);
-      if (!p || current !== id || (joined && !next(p))) return;
-      if (joined) return send('merge', { id });
-      if (room(p) >= 0.05) return send('stretch', { id, edge: 'end', by: MORE });
+      const p = find(id), other = p && beside(p, edge);
+      if (!p || current !== id || (joined && !other)) return;
+      if (joined) return send('merge', { id: edge === 'end' ? id : other.id }, true, edge);
+      if (room(p, edge) >= 0.05) return send('stretch', { id, edge, by: MORE });
     });
   };
   const tooShort = () => {
     const p = find(current);
-    if (!p || (room(p) < 0.05 && !next(p))) return null;
-    return h('button', { onclick: longer, title: room(p) < 0.05 ? 'Le clip suivant commence juste après' : `Ajoute ${MORE} secondes à la fin du clip` },
-      room(p) < 0.05 ? 'Trop court : réunir avec le suivant' : 'Trop court : voir la suite', h('kbd', {}, 'L'));
+    const button = (edge, key, more, join) => {
+      const touching = room(p, edge) < 0.05;
+      return (!touching || beside(p, edge)) && h('button', { onclick: () => longer(edge), title: touching ? 'Les deux clips se touchent' : `Ajoute ${MORE} secondes` }, touching ? join : more, h('kbd', {}, key));
+    };
+    return p && h('div', { class: 'row small' }, h('span', { class: 'muted' }, 'Clip trop court ?'),
+      button('start', 'I', 'Voir avant', 'Réunir avec le précédent'), button('end', 'L', 'Voir la suite', 'Réunir avec le suivant'));
   };
 
   /** Les questions en cours : points passés, et combien ont eu leur réponse. */
@@ -132,8 +135,8 @@ export function pointsView(root, video, { refresh, go }) {
     return h('div', { class: 'asking stack', style: { gap: '8px' } },
       h('b', {}, asking.games && game >= 0 ? `Qui gagne ce point ? C’est le dernier du jeu ${game + 1}.` : 'Qui gagne ce point ?'),
       winning(point, video.players, { choose, now: score.points[point.id] }),
+      tooShort(),
       h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, `Encore ${left} question${left > 1 ? 's' : ''}. Z pour revenir sur une réponse.`),
-        tooShort(),
         h('button', { onclick: () => { asking.skipped.add(current); ask(); } }, 'Je ne sais pas'),
         h('button', { onclick: () => send('delete', { id: point.id }, false).then(() => asking && ask()) }, 'Ce n’est pas un point'),
         h('button', { onclick: () => { asking = null; draw(); } }, 'Arrêter')));
@@ -147,17 +150,22 @@ export function pointsView(root, video, { refresh, go }) {
     list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
   }
 
-  const send = attempt(async (action, body = {}, follow = true) => {
+  const send = attempt(async (action, body = {}, follow = true, side = body.edge) => {
     if (busy) return;
     busy = true;
     try {
       const at = player.time, before = find(current), count = points.length;
       const data = await api(`videos/${video.id}/points/${action}`, body);
       if (['flip', 'swap', 'undo', 'split', 'merge', 'add'].includes(action)) player.forget();
+      if (action === 'merge' && data.show !== current) { // réuni avec le précédent : c'est lui qui reste
+        if (asking?.now === current) asking.now = data.show;
+        current = data.show;
+        check.moved(current);
+      }
       accept(data);
       if (action === 'add' && body.end) toast('Extrait ajouté à la liste.');
       if (!follow) return;
-      if (action === 'stretch' || (action === 'merge' && edges.hidden)) return replay(before, find(before?.id), body.edge ?? 'end');
+      if (side) return replay(before, find(current), side); // allongé ou réuni : la lecture montre ce qui vient d'être ajouté
       const shown = find(data.show) ?? (action === 'undo' ? find(before?.id) ?? points.find((p) => p.end > at) : null);
       // Même point, mêmes bornes : ne pas relancer la lecture depuis le début.
       if (shown && shown.id === before?.id && shown.start === before.start && shown.end === before.end) return;
@@ -223,10 +231,10 @@ export function pointsView(root, video, { refresh, go }) {
     ArrowRight: (e) => player.seek(player.time + (e.shiftKey ? 0.1 : 1)),
     ArrowUp: () => move(-1),
     ArrowDown: () => move(1),
-    i: () => current && send('set', { id: current, start: +player.time.toFixed(2) }),
+    i: () => current && (edges.hidden ? longer('start') : send('set', { id: current, start: +player.time.toFixed(2) })),
     o: () => current && send('set', { id: current, end: +player.time.toFixed(2) }),
     c: () => current && send('split', { id: current, at: +player.time.toFixed(2) }),
-    l: () => (edges.hidden ? longer() : stretch('end', 1)),
+    l: () => (edges.hidden ? longer('end') : stretch('end', 1)),
     r: () => stretch('end', -0.5),
     f: on('merge'),
     a: () => send('add', { at: +player.time.toFixed(2) }),
@@ -242,7 +250,7 @@ export function pointsView(root, video, { refresh, go }) {
   const keys = (e) => {
     const hit = pressed(e), key = hit?.key;
     // Pendant une question, les bornes du point sont cachées : leurs touches ne les changent pas en douce.
-    const cut = edges.hidden && ['i', 'o', 'r'].includes(key);
+    const cut = edges.hidden && ['o', 'r'].includes(key);
     const action = hit && (check.key(key) ?? verdictKey(hit, { choose, force, fault }) ?? (cut ? null : ACTIONS[key]));
     if (!action || (e.repeat && !key.startsWith('Arrow'))) return;
     e.preventDefault();
