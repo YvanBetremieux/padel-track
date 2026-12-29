@@ -69,9 +69,9 @@ export function questions(score, ask) {
 /**
  * Les endroits où le score doute, un à la fois. `visit` montre l'endroit, `act(quoi, doute)` applique une réponse
  * (add, nothing, drop, keep), `names` rend les joueurs, `choice` dessine les deux équipes, `redraw` redessine la page,
- * `missing` dit comment ajouter soi-même un point oublié.
+ * `longer` rend le bouton qui allonge un clip trop court, `missing` dit comment ajouter soi-même un point oublié.
  */
-export function doubts(names, { visit, act, choice, redraw, missing }) {
+export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
   let score = null, now = null, all = false, passed = [];
   const id = (a) => `${a.kind} ${a.id ?? a.t}`, by = (a) => (a.winner === null || a.winner === undefined ? '' : `, gagné par ${teams(names())[a.winner]}`);
   // D'abord ce qui se corrige d'une touche, puis les extraits douteux, puis les points oubliés dont on ne voit aucune trace.
@@ -120,13 +120,13 @@ export function doubts(names, { visit, act, choice, redraw, missing }) {
     },
     /** Sous la vidéo : la question en cours. */
     card() {
-      const [ask, why, yes, no] = say[now.kind](now), count = left().length;
+      const [ask, why, yes, no] = say[now.kind](now), count = left().filter((a) => id(a) !== id(now)).length + 1;
       return h('div', { class: 'asking stack', style: { gap: '8px' } },
         h('b', {}, ask), h('span', { class: 'muted small' }, why),
         now.kind === 'issue' && choice(now),
         (yes || no) && h('div', { class: 'choices two' }, yes && h('button', { onclick: answer(yes[1]) }, h('span', {}, yes[0]), h('kbd', {}, 'O')), no && h('button', { onclick: answer(no[1]) }, h('span', {}, no[0]), h('kbd', {}, 'N'))),
         h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, `${count > 1 ? `Encore ${count}` : 'C’est le dernier'}, à ${clock(now.t)}. Z pour annuler une réponse.`),
-          passed.length > 0 && h('button', { onclick: back }, 'Précédent'), h('button', { onclick: next }, 'Suivant', h('kbd', {}, 'Entrée')), h('button', { onclick: stop }, 'Arrêter')));
+          longer?.(), passed.length > 0 && h('button', { onclick: back }, 'Précédent'), h('button', { onclick: next }, 'Suivant', h('kbd', {}, 'Entrée')), h('button', { onclick: stop }, 'Arrêter')));
     },
   };
 }
