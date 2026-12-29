@@ -19,8 +19,8 @@ DOUBTFUL = 0.8  # en dessous, un extrait que personne n'a vérifié n'est peut-�
 # Ce que coûte chaque entorse. Une issue notée par quelqu'un vaut plus que ce que le logiciel croit voir.
 FLIPPED, SKIPPED, TWICE = 4.0, 5.0, 1.0  # issue inversée, extrait qui n'est pas un point, ou qui répète le précédent
 HIDDEN, GLIMPSED, INSIDE = 4.0, 1.2, 0.0  # point oublié sans indice, avec un service lu, dans un extrait qui en a deux
-CONFIRMED = 20.0  # issue inversée alors que quelqu'un l'a confirmée
-ORDER, UNKNOWN = 4.0, 0.7  # serveur hors de son tour ; gagnant inconnu
+CONFIRMED = 20.0  # issue inversée, ou point mis dans un autre jeu, alors que quelqu'un l'a dit
+ORDER, AGAIN, UNKNOWN = 4.0, 1.5, 0.7  # serveur hors de son tour ; même équipe qui sert encore au set suivant ; gagnant inconnu
 FALSE = 3.0  # double faute qui n'était que la première balle
 
 
@@ -41,6 +41,7 @@ class Clip:
     `fault` : double faute, donc perdue par le serveur. `checked` : quelqu'un a vérifié que c'est bien un point.
     Sinon, `real` est la probabilité que c'en soit un. `chance` : probabilité que l'équipe 0 le gagne, d'après la balle.
     `sure` : quelqu'un a répondu que c'est un vrai point, et un nouveau, ou a confirmé son gagnant. `let` : point à remettre, qui ne compte pour personne.
+    `opens` : quelqu'un a dit que ce point commence un jeu, ou au contraire qu'il continue le jeu d'avant.
     """
 
     id: int
@@ -56,6 +57,7 @@ class Clip:
     real: float = 0.95
     sure: bool = False
     let: bool = False
+    opens: bool | None = None
 
 
 @dataclass
@@ -109,8 +111,9 @@ def after(state: tuple, winner: int, golden: bool) -> list[tuple[float, tuple]]:
         return [(0.0, (0, 0, 0, 0, *games, sets))]
     foes = (3, 4) if s <= 2 else (1, 2)
     turn = MATE[q]
-    # D'un set à l'autre, une équipe peut changer l'ordre de ses serveurs.
-    return [(0.0 if over or not turn or n == turn else ORDER, (0, 0, n, s, *games, sets)) for n in foes]
+    if over:  # D'un set à l'autre, une équipe peut changer l'ordre de ses serveurs, et entre amis la même peut resservir.
+        return [(0.0 if n in foes else AGAIN, (0, 0, n, s if n in foes else 0, *games, sets)) for n in (1, 2, 3, 4)]
+    return [(0.0 if not turn or n == turn else ORDER, (0, 0, n, s, *games, sets)) for n in foes]
 
 
 def _slots(clips: list[Clip], loose: list[Serve], nothing: list[float] = ()) -> list[_Slot]:
@@ -131,7 +134,7 @@ def _slots(clips: list[Clip], loose: list[Serve], nothing: list[float] = ()) -> 
         there, gone = 0.0, TWICE if twice else FALSE if clip.fault else SKIPPED
         if not clip.checked:
             there, gone = -log(clip.real), min(gone, -log(1 - clip.real))
-        if clip.sure or clip.score or clip.server:  # quelqu'un l'a dit, ou en a donné le score ou le serveur : c'est un point
+        if clip.sure or clip.score or clip.server or clip.opens is not None:  # quelqu'un l'a dit, ou en a donné le score ou le serveur : c'est un point
             gone = 1e6
         out.append(_Slot(clip, clip.start, there, gone, clip.winner, main, clip.server, clip.score, clip.fault))
         last = clip
@@ -168,6 +171,8 @@ def _run(slots: list[_Slot], golden: bool, known: bool):
             here = _set(state, slot.score) if slot.score else state
             options = [(slot.gone, here, None)]
             seen = _seen(slot, here, golden) + slot.there
+            if slot.clip and slot.clip.opens is not None and slot.t == slot.clip.start:
+                seen += CONFIRMED * ((here[0] == here[1] == 0) != slot.clip.opens)
             if slot.clip and slot.clip.let:  # joué, donc au tour du bon serveur, mais le score ne bouge pas
                 arcs.append((state, here, here, seen, None))
                 coming[here] = min(coming.get(here, 1e9), so_far + seen)

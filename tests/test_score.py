@@ -119,6 +119,28 @@ def test_a_server_out_of_turn_questions_the_game_before():
     assert "issue" not in [a["kind"] for a in board["alerts"]] and board["points"][31]["winner"] == 1
 
 
+def test_the_same_team_can_serve_again_in_the_next_set():
+    clips = match(["AAAA", "BBBB", "AAAA", "BBBB", "AAAA", "AAAA", "AAAA", "AAAA"])  # 6-2, au service du joueur 4
+    for server in (3, 2, 4):
+        t = 30.0 * len(clips) + 10
+        clips += [Clip(len(clips) + k, t + 30 * k, t + 30 * k + 12, 0, serves=[Serve(t + 30 * k + 1, server, k % 2)]) for k in range(4)]
+    board = read(clips)
+    assert board["sets"] == [[6, 2]] and board["now"]["games"] == [3, 0] and not board["alerts"]
+
+
+def test_a_point_is_moved_to_the_game_before_or_after():
+    clips = match(GAMES)
+    edge = read(clips)["games"][1]["clips"][0]
+    assert read(clips)["points"][edge]["game"] == 1
+    clips[edge].opens, clips[edge + 1].opens = False, True  # il finit le premier jeu
+    moved = read(clips)["points"]
+    assert moved[edge]["game"] == 0 and moved[edge + 1]["game"] == 1 and moved[edge + 1]["call"] == ["0", "0"]
+    clips[edge].opens = clips[edge + 1].opens = None
+    clips[edge - 1].opens, clips[edge].opens = True, False  # le dernier du premier jeu commence le deuxième
+    moved = read(clips)["points"]
+    assert moved[edge - 1]["game"] == moved[edge]["game"] == moved[edge - 2]["game"] + 1
+
+
 def test_a_missed_first_ball_is_not_a_double_fault():
     clips = match(GAMES)
     truth, at = read(clips), clips[8]

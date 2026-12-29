@@ -2,7 +2,7 @@
 import { api, attempt, clock, fill, h, LET, nextPoints, number, toast } from './base.js';
 import { ballPanel } from './ball.js';
 import { clipBar, controls, matchLine, matchStart, Player } from './player.js';
-import { called, doubts, gameTitle, questions, scoring } from './score.js';
+import { board, called, doubts, gameTitle, questions, recap } from './score.js';
 import { forcers, pressed, replayed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
 
 export function pointsView(root, video, { refresh, go }) {
@@ -10,7 +10,7 @@ export function pointsView(root, video, { refresh, go }) {
   let points = [], quality = null, score = null, canUndo = false, ball = null, winners = null, sensitivity = 0, margins = null, learning = null, rhythm = null, aside = null, current = null, busy = false;
 
   const list = h('div', { class: 'panel list' });
-  const panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' });
+  const panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), title = h('div', { class: 'row' }), match = h('div');
   const clip = clipBar(player), where = h('span', {}, 'Couper ici');
   const scissors = h('button', { disabled: true, onclick: () => ACTIONS.c() }, where, h('kbd', {}, 'C'));
   const bar = controls(player, { bar: false, extra: scissors });
@@ -283,7 +283,7 @@ export function pointsView(root, video, { refresh, go }) {
       : h('div', { class: 'panel stack' }, h('h3', {}, 'Découpe automatique'),
         h('div', { class: 'row small muted', style: { 'justify-content': 'space-between' } }, h('span', {}, 'Séparer plus'), h('span', {}, 'Garder plus')), slider, around,
         h('p', { class: 'muted small' }, 'Deux points dans un extrait : vers « Séparer ». Points coupés ou manquants : vers « Garder ». Ceux déjà validés ou modifiés ne changent pas.')),
-      !video.by_hand && lessons)));
+      !video.by_hand && lessons)), match);
   const onTime = player.onTime;
   player.onTime = (t) => { onTime(t);
     const p = find(current), inside = p && t > p.start + 0.5 && t < p.end - 0.5, text = inside ? `Couper à ${clock(t, true)}` : 'Couper ici';
@@ -291,6 +291,8 @@ export function pointsView(root, video, { refresh, go }) {
     if (scissors.disabled === !!inside) scissors.disabled = !inside;
   };
 
+  /** Depuis le tableau du bas : montre ce point, et remonte à la vidéo. */
+  const visitGame = (id) => { check.quit(); asking = null; open(find(id)); title.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
   const tool = (label, key, action, disabled) => h('button', { disabled, onclick: action }, label, h('kbd', {}, key));
 
   function draw() {
@@ -301,7 +303,8 @@ export function pointsView(root, video, { refresh, go }) {
       aside && h('div', { class: 'stack small', style: { gap: '6px' } },
         h('p', { class: 'warn' }, `${aside.count > 1 ? `${aside.count} points validés ne comptent plus` : '1 point validé ne compte plus'} : le début du match est réglé à ${clock(video.match_start)}.`),
         h('div', {}, h('button', { onclick: () => begin.save(aside.back) }, aside.count > 1 ? 'Les reprendre' : 'Le reprendre'))),
-      score && scoring(point, score, names, (change) => send('set', { id: point.id, ...change })),
+      score && board(point ? score.points[point.id] : score.now, names),
+      score?.games.length > 0 && h('div', {}, h('button', { class: 'link small', onclick: () => match.scrollIntoView({ block: 'end', behavior: 'smooth' }) }, 'Voir le score de tout le match')),
       score && !asking && !check.on && questions(score, startAsking),
       score && !asking && check.brief(),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
@@ -311,6 +314,7 @@ export function pointsView(root, video, { refresh, go }) {
       h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))]));
     if (!points.length) fill(list, h('p', { class: 'muted', style: { padding: '16px' } }, video.match_start ? `Aucun point trouvé après le début du match (${clock(video.match_start)}). Si l’analyse s’arrête avant, relance-la dans l’onglet Analyse.` : 'Aucun point trouvé. Pousse la découpe vers « Garder plus », ou ajoute-les avec la touche A.'));
     line.draw(points, point);
+    fill(match, score && recap(score, point, points, names, { open: visitGame, set: (change) => send('set', { id: point.id, ...change }), place: (opens) => send('game', { id: point.id, opens }) }));
     fill(title, h('h2', {}, point ? `Point ${index + 1}` : 'Lecture libre'),
       h('span', { class: 'muted' }, point ? `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s` : 'Appuie sur A pour ajouter un point ici.'));
     title.style.marginBottom = '10px';

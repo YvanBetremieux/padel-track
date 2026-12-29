@@ -212,6 +212,18 @@ def test_a_replayed_point_is_kept_but_not_counted(client, clip):
     assert put(outcome="a_remettre")[2] == "a_remettre" and put(player=3) == (None, 3, None)
 
 
+def test_a_point_says_which_game_it_is_in(client, clip):
+    url = f"/api/videos/{analysed(client, clip)}/points"
+    first, second, *_ = client.get(url).json()["points"]
+
+    def opens(value):
+        data = client.post(f"{url}/game", json={"id": first["id"], "opens": value}).json()
+        return [p["opens"] for p in data["points"][:2]], data["show"]
+
+    assert opens(True) == ([1, 0], first["id"]) and opens(False) == ([0, 1], first["id"]) and opens(None)[0] == [None, None]
+    assert client.post(f"{url}/undo", json={}).json()["points"][0]["opens"] == 0
+
+
 def test_an_extract_confirmed_as_a_point_stays_confirmed(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}/points"

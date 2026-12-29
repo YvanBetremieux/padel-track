@@ -112,6 +112,15 @@ def test_side_change_and_identity(tracks):
     assert all(len(who) == 1 for who in people.values()), people
 
 
+def test_a_side_change_inside_an_extract_belongs_to_the_next_game(tracks):
+    """Extrait trop long : le point, puis les équipes qui changent de côté. C'est le début qui compte."""
+    points = [{"start": a, "end": b} for a, b in MATCH.rallies]
+    del points[3]  # le point suivant se joue déjà dans l'autre sens, comme la fin de cet extrait
+    points[2].update(start=points[2]["end"] - 6, end=MATCH.rallies[3][1])
+    identify(tracks, points)
+    assert [p["near_team"] for p in points] == [1, 1, 1, 2]
+
+
 def test_locked_and_forced_sides_are_respected(tracks):
     points = [{"start": a, "end": b, "near_team": 1, "near_swap": False, "far_swap": False} for a, b in MATCH.rallies]
     points[1].update(near_swap=True, far_swap=True, locked=1)

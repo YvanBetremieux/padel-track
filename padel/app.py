@@ -144,6 +144,9 @@ async def lifespan(_: FastAPI):
             for row in c.execute("SELECT id FROM videos").fetchall():
                 if pts.get_tracks(row["id"]) is not None:
                     pts.segment(c, row["id"], 0)  # le curseur compensait les défauts de l'ancienne : au milieu
+    with db(alone=True) as c:
+        for row in c.execute("SELECT id FROM videos").fetchall():
+            pts.settle_sides(c, row["id"])
     with db(alone=True) as c:  # ce qui avait été commencé avant que la balle se suive toute seule, sans refaire les copies
         begun = "SELECT id FROM videos WHERE copy_of IS NULL AND id IN (SELECT video_id FROM balls)"
         for video_id in {*(row["id"] for row in c.execute(begun)), *flight.retry(c)}:
@@ -675,6 +678,7 @@ class Edit(BaseModel):
     forced_by: int | None = None
     first_fault: bool | None = None
     sure: bool | None = None
+    opens: bool | None = None
     server: int | None = None
     score: Score | None = None
     side: str | None = Field(None, pattern="^(near|far)$")

@@ -1,7 +1,7 @@
 // Découper soi-même, en regardant : une touche au service, une à la fin du point. Ni terrain ni analyse.
 import { api, attempt, clock, COLORS, fill, h, LET, nameFields, number, toast } from './base.js';
 import { matchLine, Player, sound } from './player.js';
-import { called, doubts, gameTitle, scoring } from './score.js';
+import { board, called, doubts, gameTitle, recap } from './score.js';
 import { forcers, pressed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
 
 const REACTION = 0.4; // secondes entre ce qu'on voit et l'appui, à compter à la vitesse de lecture
@@ -13,7 +13,7 @@ export function handView(root, video, { refresh, go }) {
   player.overlay = false;
   let points = [], score = null, canUndo = false, begun = null, target = null, missed = false; // missed : première balle ratée, dans le point en cours
 
-  const title = h('div', { class: 'row title' }), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), list = h('div', { class: 'panel list' });
+  const match = h('div'), title = h('div', { class: 'row title' }), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), list = h('div', { class: 'panel list' });
   const line = matchLine(player, (t) => { player.seek(t); });
   const label = h('span', { class: 'muted' }), button = h('button', { 'aria-label': 'Lecture ou pause', onclick: () => player.toggle() }, '▶'), since = h('span', { class: 'muted' });
   const people = h('div', { class: 'panel stack' }, h('h3', {}, 'Joueurs'),
@@ -26,7 +26,7 @@ export function handView(root, video, { refresh, go }) {
       Object.entries(SPEEDS).map(([key, [name, values]]) => h('label', { class: 'row small' }, name,
         h('select', { onchange: (e) => localStorage.setItem(`vitesse-${key}`, e.target.value) },
           values.map((v) => h('option', { value: v, selected: v === speed(key) }, `${String(v).replace('.', ',')}×`)))))),
-    line.el, panel)));
+    line.el, panel)), match);
 
   const find = (id) => points.find((p) => p.id === id);
   const guess = (p) => p.status === 'propose' && !p.manual; // proposé par le logiciel, vérifié par personne
@@ -147,7 +147,7 @@ export function handView(root, video, { refresh, go }) {
   function draw() {
     const hand = !!video.by_hand, live = begun !== null, point = find(target), names = video.players, todo = points.filter((p) => p.status !== 'valide').length;
     fill(summary, h('h2', {}, `${points.length} point${points.length > 1 ? 's' : ''}`),
-      hand && score && scoring(live ? null : point, score, names, (now) => push(async () => accept(await edit('set', { id: point.id, ...now })))),
+      hand && score && board(live || !point ? score.now : score.points[point.id], names),
       hand && score && !live && check.brief(),
       hand && points.length > 0 && [
         h('p', { class: 'muted small' }, `Découpé jusqu’à ${clock(reached())} sur ${clock(video.info.duration)}.`),
@@ -162,6 +162,8 @@ export function handView(root, video, { refresh, go }) {
     fill(back, h('p', { class: 'muted small' }, 'Les points que tu as découpés restent, le logiciel propose les autres.'),
       h('div', {}, h('button', { onclick: () => enable(false) }, 'Revenir à la découpe automatique')));
     line.draw(points, point);
+    const correct = (action, body) => push(async () => accept(await edit(action, { id: point.id, ...body })));
+    fill(match, hand && score && !live && recap(score, point, points, names, { open: (id) => { check.quit(); open(find(id)); title.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, set: (now) => correct('set', now), place: (opens) => correct('game', { opens }) }));
     player.el.classList.toggle('live', live);
 
     if (!hand) {

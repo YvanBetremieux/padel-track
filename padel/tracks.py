@@ -338,9 +338,12 @@ def compare(proposed: list[tuple[float, float]], truth: list[tuple[float, float]
     }
 
 
+OPENING = 12.0  # secondes : qui est où se lit au début de l'extrait. Ensuite, on a pu y changer de côté
+
+
 def _features(tracks: Tracks, start: float, end: float) -> np.ndarray:
     """Par emplacement : couleur Lab du torse (clarté réduite de moitié) et place habituelle, vue du joueur."""
-    rows = slice(*np.searchsorted(tracks.t, [start, end]))
+    rows = slice(*np.searchsorted(tracks.t, [start, min(end, start + OPENING)]))
     out = np.full((SLOTS, 4), np.nan)
     for slot in range(SLOTS):
         ok = np.isfinite(tracks.pos[rows, slot, 0])

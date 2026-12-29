@@ -1,5 +1,5 @@
 // Score : tableau d'affichage, serveur, corrections, et endroits où le compte ne tombe pas juste.
-import { attempt, clock, COLORS, h } from './base.js';
+import { attempt, clock, COLORS, h, LET } from './base.js';
 
 export const teams = (names) => [`${names[0]} et ${names[1]}`, `${names[2]} et ${names[3]}`];
 const s = (n) => (n > 1 ? 's' : '');
@@ -29,18 +29,13 @@ export function gameTitle(score, points, i, names) {
     (now.sure_games ?? now.sure) ? now.games.join('-') : '?');
 }
 
-/** Le même, avec de quoi corriger. `set` reçoit { server } ou { score }. */
-export function scoring(point, score, names, set) {
-  const now = point ? score.points[point.id] : score.now;
-  if (!now || (!now.call && !now.server)) return null;
-  const parts = [board(now, names)];
-  if (point) {
-    const seen = now.server ? `${names[now.server - 1]}${point.server ? '' : score.legible ? ', lu dans la vidéo' : ''}` : 'on ne sait pas';
-    parts.push(h('label', { class: 'row small' }, 'Au service', h('select', { onchange: (e) => set({ server: +e.target.value || null }) },
-      h('option', { value: '', selected: !point.server }, point.server ? 'Automatique' : seen),
-      names.map((name, i) => h('option', { value: i + 1, selected: point.server === i + 1 }, name)))));
-  }
-  if (point && now.call) {
+/** De quoi corriger le score à ce point. `set` reçoit { server } ou { score }. */
+function fixing(point, score, names, set) {
+  const now = score.points[point.id], seen = now.server ? `${names[now.server - 1]}${point.server ? '' : score.legible ? ', lu dans la vidéo' : ''}` : 'on ne sait pas';
+  const parts = [h('label', { class: 'row small' }, 'Au service', h('select', { onchange: (e) => set({ server: +e.target.value || null }) },
+    h('option', { value: '', selected: !point.server }, point.server ? 'Automatique' : seen),
+    names.map((name, i) => h('option', { value: i + 1, selected: point.server === i + 1 }, name))))];
+  if (now.call) {
     const tie = now.games[0] === 6 && now.games[1] === 6, calls = tie ? [...Array(16).keys()] : ['0', '15', '30', '40', 'Av.'];
     const from = (i) => (tie ? +now.call[i] : calls.indexOf(now.call[i]));
     const pick = (label, values, value) => h('select', { 'aria-label': label }, values.map((v, i) => h('option', { value: i, selected: i === value }, v)));
@@ -53,6 +48,46 @@ export function scoring(point, score, names, set) {
         point.score && h('button', { onclick: () => set({ score: null }) }, 'Enlever la correction'))));
   }
   return parts;
+}
+
+/** Les jeux de chaque set, puis celui qui se joue encore. */
+function sets(score) {
+  const out = [], now = score.now;
+  for (const [i, g] of score.games.entries()) (out[g.set] ??= []).push({ ...g, rank: i });
+  if (now?.clips.length) (out[now.sets.length] ??= []).push({ clips: now.clips, games: now.games, server: now.server, winner: null, sure: now.sure, rank: score.games.length });
+  return out.filter(Boolean);
+}
+
+/**
+ * Tout le match en bas de page : un tableau par set, une colonne par jeu, et les points du jeu en cours. Un clic y mène.
+ * `open(id)` montre un point, `set` corrige celui-ci, `place(vrai ou faux)` dit s'il commence un jeu ; null : au logiciel de voir.
+ */
+export function recap(score, point, points, names, { open, set, place }) {
+  if (!score?.now?.call || !(score.games.length + score.now.clips.length)) return null;
+  const all = sets(score), team = teams(names), here = point && score.points[point.id]?.game, find = (id) => points.find((p) => p.id === id);
+  const game = all.flat().find((g) => g.rank === here), first = game?.clips[0] === point?.id;
+  const column = (g) => h('button', { class: 'col', 'aria-current': g.rank === here && 'true', disabled: !g.clips.length, onclick: () => open(g.clips[0]),
+    'aria-label': `Jeu ${g.rank + 1}, ${g.games.join('-')}`,
+    title: [`Jeu ${g.rank + 1}`, g.start != null && `à ${clock(g.start)}`, g.server && `${names[g.server - 1]} sert`, g.winner === null ? 'pas fini' : `gagné par ${team[g.winner]}`, !g.sure && 'à confirmer'].filter(Boolean).join(', ') },
+    h('span', { class: 'muted' }, g.rank + 1),
+    [0, 1].map((i) => h('span', { class: g.winner === i ? 'won' : 'lost' }, g.games[i], g.winner === i && !g.sure && '?')));
+  const chip = (id) => {
+    const p = find(id), at = score.points[id], text = p?.outcome === LET ? 'À remettre' : !at.counts ? 'Non compté' : `${at.call.join('-')}${at.sure ? '' : ' ?'}`;
+    return h('button', { 'aria-current': id === point?.id && 'true', class: at.counts && at.sure ? '' : 'muted', title: p && `Point ${points.indexOf(p) + 1}, à ${clock(p.start)}`, onclick: () => open(id) }, text);
+  };
+  return h('section', { class: 'panel stack recap' },
+    h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Score du match'), h('span', { class: 'muted small' }, 'Clique sur un jeu pour y aller. « ? » : à confirmer.')),
+    h('div', { class: 'sets' }, all.map((games, i) => h('div', { class: 'set' },
+      h('div', { class: 'who' }, h('b', { class: 'small' }, `Set ${i + 1}`), team.map((t) => h('span', { title: t }, t))),
+      h('div', { class: 'cols' }, games.map(column))))),
+    game && h('div', { class: 'stack one', style: { gap: '10px' } },
+      h('div', { class: 'row' }, h('b', {}, `Jeu ${game.rank + 1}`),
+        h('span', { class: 'muted small' }, [game.server && `${names[game.server - 1]} sert`, game.winner === null ? 'pas fini' : `gagné par ${team[game.winner]}`].filter(Boolean).join(', '))),
+      h('div', { class: 'chips' }, game.clips.map(chip)),
+      h('div', { class: 'row small' }, h('span', { class: 'muted' }, 'Point dans le mauvais jeu ?'),
+        first ? game.rank > 0 && h('button', { onclick: () => place(false) }, `Il finit le jeu ${game.rank}`) : h('button', { onclick: () => place(true) }, 'Un nouveau jeu commence à ce point'),
+        point.opens !== null && h('button', { onclick: () => place(null) }, 'Remettre en automatique')),
+      h('div', { class: 'row fixes' }, fixing(point, score, names, set))));
 }
 
 /** Ce qu'il faut encore demander pour connaître le score : d'abord qui gagne chaque jeu. `ask` commence les questions. */
