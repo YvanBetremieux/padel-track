@@ -66,30 +66,69 @@ export function questions(score, ask) {
     h('div', {}, h('button', { class: games.length ? 'main' : '', onclick: ask }, games.length ? `Répondre à ${games.length} question${s(games.length)}` : 'Lever les doutes')));
 }
 
-let unfolded = false; // la liste reste ouverte quand on en corrige plusieurs à la suite
-
-/** Ce qui cloche, en mots, et où. `add` et `nothing` répondent à un point qui semble manquer. */
-export function doubts(score, names, { open, add, nothing, drop, keep }) {
-  const all = score.alerts;
-  if (!all.length) return null;
-  const by = (a) => (a.winner === null || a.winner === undefined ? '' : `, gagné par ${teams(names)[a.winner]}`);
+/**
+ * Les endroits où le score doute, un à la fois. `visit` montre l'endroit, `act(quoi, doute)` applique une réponse
+ * (add, nothing, drop, keep), `names` rend les joueurs, `choice` dessine les deux équipes, `redraw` redessine la page,
+ * `missing` dit comment ajouter soi-même un point oublié.
+ */
+export function doubts(names, { visit, act, choice, redraw, missing }) {
+  let score = null, now = null, all = false, passed = [];
+  const id = (a) => `${a.kind} ${a.id ?? a.t}`, by = (a) => (a.winner === null || a.winner === undefined ? '' : `, gagné par ${teams(names())[a.winner]}`);
+  // D'abord ce qui se corrige d'une touche, puis les extraits douteux, puis les points oubliés dont on ne voit aucune trace.
+  const rank = (a) => (a.kind === 'faux' ? 1 : a.kind === 'oublie' && !a.span ? 2 : 0);
+  const open = (every = all) => (score?.alerts ?? []).filter((a) => every || !a.settled).sort((a, b) => rank(a) - rank(b) || a.t - b.t);
+  const left = () => open().filter((a) => !passed.includes(id(a)));
   const say = {
-    oublie: (a) => `il manque sans doute un point${by(a)}`,
-    deux: (a) => `sans doute deux points dans cet extrait${a.winner === null || a.winner === undefined ? '' : `, le premier${by(a).slice(1)}`}`,
-    double: () => 'cet extrait répète le précédent, ou n’est pas un point',
-    premiere: () => 'le même joueur ressert du même côté juste après : ce n’était peut-être que la première balle',
-    faux: (a) => (a.sure ? 'sans doute pas un point' : 'peut-être pas un point'),
-    issue: () => 'le jeu ne tombe pas juste : vérifie qui gagne ce point',
+    oublie: (a) => ['Un point a-t-il été oublié ici ?', `Le compte tombe juste avec un point de plus${by(a)}.${a.span ? '' : ` Si tu le vois, ${missing}.`}`, a.span && ['Oui, l’ajouter', 'add'], [a.span ? 'Non, ce n’est pas un point' : 'Il ne manque rien ici', 'nothing']],
+    faux: (a) => ['Est-ce un point ?', a.sure ? 'Je pense que non.' : 'Je ne suis pas sûr.', ['Oui, c’est un point', 'keep'], ['Non, le supprimer', 'drop']],
+    double: () => ['Cet extrait est-il un nouveau point ?', 'Il répète peut-être le précédent. Si c’est un vrai point, passe au suivant.', null, ['Non, le supprimer', 'drop']],
+    premiere: () => ['Est-ce vraiment une double faute ?', 'Le même joueur ressert du même côté juste après : ce n’était peut-être que la première balle.', null, ['Non, supprimer l’extrait', 'drop']],
+    deux: (a) => ['Y a-t-il deux points dans cet extrait ?', `Si oui, place la vidéo entre les deux et coupe avec C${a.winner === null || a.winner === undefined ? '' : `. Le premier serait${by(a).slice(1)}`}.`],
+    issue: () => ['Qui gagne ce point ?', 'Le jeu ne tombe pas juste avec ce qui est noté.'],
   };
-  return h('details', { class: 'small doubts', open: unfolded, ontoggle: (e) => (unfolded = e.target.open) }, h('summary', {}, `${all.length} endroit${s(all.length)} à vérifier pour le score`),
-    h('p', { class: 'muted' }, 'Le score en tient déjà compte, mais rien n’est corrigé sans toi.'),
-    all.map((a) => h('div', { class: 'doubt' },
-      h('button', { class: 'where', title: 'Voir ce moment', onclick: () => open(a) }, h('b', {}, clock(a.t)), h('span', {}, say[a.kind](a))),
-      a.kind === 'faux' && drop && h('div', { class: 'row' },
-        h('button', { onclick: () => drop(a) }, 'Supprimer'), h('button', { onclick: () => keep(a) }, 'C’est un point')),
-      a.kind === 'oublie' && h('div', { class: 'row' },
-        a.span && h('button', { title: 'Crée l’extrait autour de ce service. Tu n’as plus qu’à le noter.', onclick: () => add(a) }, 'Ajouter ce point'),
-        h('button', { title: 'Le score ne comptera pas de point ici.', onclick: () => nothing(a) }, a.span ? 'Ce n’est pas un point' : 'Il ne manque rien ici')))));
+  function show(a) {
+    now = a ?? null;
+    if (!now) { all = false; passed = []; return redraw(); }
+    visit(now);
+  }
+  const next = () => { passed.push(id(now)); show(left()[0]); };
+  const back = () => { const last = passed.pop(); show(open().find((a) => id(a) === last) ?? left()[0]); };
+  const answer = (what) => async () => { await act(what, now); };
+  const stop = () => { now = null; all = false; passed = []; redraw(); };
+  return {
+    get on() { return !!now; },
+    /** Où en est le score. Un doute levé laisse la place au suivant. */
+    set(value) { score = value; if (now) now = open(true).find((a) => id(a) === id(now)) ?? now; },
+    follow(undone = false) { if (now && (undone || !open().some((a) => id(a) === id(now)))) show(left()[0]); },
+    quit() { if (now) { now = null; all = false; passed = []; } },
+    /** Touches : O pour oui, N pour non, Entrée pour le suivant. */
+    key(key) {
+      if (!now) return null;
+      const [, , yes, no] = say[now.kind](now);
+      return key === 'Enter' ? next : key === 'o' && yes ? answer(yes[1]) : key === 'n' && no ? answer(no[1]) : null;
+    },
+    /** Dans le résumé : une phrase et un bouton, quel que soit leur nombre. */
+    brief() {
+      const need = open(false).length, rest = open(true).length - need;
+      if (now || !(need + rest)) return null;
+      const start = (every) => () => { all = every; passed = []; show(left()[0]); };
+      return h('div', { class: 'stack small', style: { gap: '6px' } },
+        h('p', { class: need ? 'warn' : 'muted' }, need
+          ? `${need} endroit${s(need)} ${need > 1 ? 'peuvent' : 'peut'} encore fausser le score.${score.ask.games.length ? ' Tes réponses en régleront une partie.' : ''}`
+          : `${rest} extrait${s(rest)} douteux, sans effet sur le score des jeux.`),
+        h('div', {}, h('button', { onclick: start(!need) }, need ? `${need > 1 ? 'Les' : 'Le'} vérifier` : `${rest > 1 ? 'Les' : 'Le'} voir`)));
+    },
+    /** Sous la vidéo : la question en cours. */
+    card() {
+      const [ask, why, yes, no] = say[now.kind](now), count = left().length;
+      return h('div', { class: 'asking stack', style: { gap: '8px' } },
+        h('b', {}, ask), h('span', { class: 'muted small' }, why),
+        now.kind === 'issue' && choice(now),
+        (yes || no) && h('div', { class: 'choices two' }, yes && h('button', { onclick: answer(yes[1]) }, h('span', {}, yes[0]), h('kbd', {}, 'O')), no && h('button', { onclick: answer(no[1]) }, h('span', {}, no[0]), h('kbd', {}, 'N'))),
+        h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, `${count > 1 ? `Encore ${count}` : 'C’est le dernier'}, à ${clock(now.t)}. Z pour annuler une réponse.`),
+          passed.length > 0 && h('button', { onclick: back }, 'Précédent'), h('button', { onclick: next }, 'Suivant', h('kbd', {}, 'Entrée')), h('button', { onclick: stop }, 'Arrêter')));
+    },
+  };
 }
 
 /** Pour l'onglet des stats : jeux, règle à égalité, et service de chacun. */

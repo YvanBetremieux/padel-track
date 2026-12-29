@@ -169,6 +169,13 @@ def test_extracts_nobody_checked_count_too():
     board = read([*clips[:9], extra, *clips[9:]])
     assert [g["games"] for g in board["games"]] == [g["games"] for g in truth["games"]]
     assert not board["points"][99]["counts"] and board["points"][99]["real"] < 0.2 < 0.95 < board["points"][8]["real"]
-    assert [(a["kind"], a["id"], a["sure"]) for a in board["alerts"]] == [("faux", 99, True)]
+    (alert,) = board["alerts"]
+    assert (alert["kind"], alert["id"], alert["sure"]) == ("faux", 99, True) and alert["game"] == 1
+    assert alert["settled"] and board["games"][1]["sure"]  # le score du jeu est sûr sans cette réponse : elle n'est pas utile
+    for clip in clips:
+        clip.winner = None
+    assert not any(a["settled"] for a in read([*clips[:9], extra, *clips[9:]])["alerts"])
+    for clip, game in zip(clips, "".join(GAMES)):
+        clip.winner = "AB".index(game)
     extra.checked = True  # quelqu'un dit que c'en est un : on ne le met plus en doute
     assert ("faux", 99) not in [(a["kind"], a["id"]) for a in read([*clips[:9], extra, *clips[9:]])["alerts"]]

@@ -281,7 +281,7 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
                 "chance": round(chance, 3), "real": round(real, 3), "game": len(out["games"]),
             }  # fmt: skip
             game["clips"].append(slot.clip.id)
-        out["alerts"] += _doubts(slot, winner, here, main, sure("winner", winner), real)
+        out["alerts"] += [{**a, "game": len(out["games"])} for a in _doubts(slot, winner, here, main, sure("winner", winner), real)]
         inside["points"] += winner is not None
         if winner is not None and to[4:] != here[4:]:
             likely = 1 - chance if winner else chance
@@ -294,6 +294,9 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
             })  # fmt: skip
             game, inside = {"clips": [], "from": None}, defaultdict(int)
         state, so_far = to, coming
+    for alert in out["alerts"]:  # dans un jeu dont le score est sûr, ce doute ne change plus rien
+        game_ = out["games"][alert["game"]] if alert["game"] < len(out["games"]) else None
+        alert["settled"] = bool(game_ and game_["sure"])
     out["sets"] = [list(s) for s in state[6]]
     rival = min((cost for s, cost in so_far.items() if (s[:2], s[4:]) != (state[:2], state[4:])), default=1e9)
     out["now"] = {"server": server_of(state) or None, "call": _call(state, golden), "games": list(state[4:6]),

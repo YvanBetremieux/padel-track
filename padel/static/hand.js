@@ -2,7 +2,7 @@
 import { api, attempt, clock, COLORS, fill, h, nameFields, number, toast } from './base.js';
 import { matchLine, Player } from './player.js';
 import { called, doubts, gameTitle, scoring } from './score.js';
-import { forcers, pressed, tag, verdict, verdictKey, winner } from './verdict.js';
+import { forcers, pressed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
 
 const REACTION = 0.4; // secondes entre ce qu'on voit et l'appui, à compter à la vitesse de lecture
 const SPEEDS = { pause: ['Entre les points', [1, 1.5, 2, 3, 4], 2], jeu: ['Pendant les points', [0.5, 1, 1.25, 1.5, 2], 1] };
@@ -31,7 +31,14 @@ export function handView(root, video, { refresh, go }) {
   const find = (id) => points.find((p) => p.id === id);
   const guess = (p) => p.status === 'propose' && !p.manual; // proposé par le logiciel, vérifié par personne
   const reached = () => Math.max(video.match_start, ...points.filter((p) => !guess(p)).map((p) => p.end));
-  const accept = (data) => { ({ points, score, can_undo: canUndo } = data); if (!find(target)) target = null; draw(); };
+  const check = doubts(() => video.players, {
+    visit: (a) => { if (find(a.id)) return open(find(a.id)); target = null; player.seek(Math.max(0, a.t - 3)); draw(); }, redraw: () => draw(), missing: 'clique sur « Arrêter », puis découpe-le',
+    // La découpe à la main ajoute elle-même une seconde de chaque côté.
+    act: (what, a) => answered({ add: ['cut', { start: a.span?.[0] + 1, end: a.span?.[1] - 1 }], nothing: ['nothing', { at: a.t }], drop: ['delete', { id: a.id }], keep: ['set', { id: a.id }] }[what]),
+    choice: (a) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
+  });
+  const answered = ([action, body]) => push(async () => { accept(await edit(action, body)); check.follow(); });
+  const accept = (data) => { ({ points, score, can_undo: canUndo } = data); check.set(score); if (!find(target)) target = null; draw(); };
 
   // Les appuis se suivent vite, et la vidéo continue : chacun attend la réponse du précédent, aucun n'est perdu.
   let turn = Promise.resolve();
@@ -48,6 +55,7 @@ export function handView(root, video, { refresh, go }) {
   });
 
   function begin() {
+    check.quit();
     begun = Math.max(0, player.time - REACTION * media.playbackRate);
     missed = false;
     player.play();
@@ -73,6 +81,7 @@ export function handView(root, video, { refresh, go }) {
       const p = find(target), same = key === 'winner' ? winner(p) === value : p?.[key] === value;
       if (!p || (key === 'winner' && same && p.player && p.outcome)) return;
       accept(await edit('set', { id: p.id, [key]: same ? null : value }));
+      check.follow();
     });
   };
   const force = (rank) => begun === null && push(async () => {
@@ -84,7 +93,7 @@ export function handView(root, video, { refresh, go }) {
     if (begun !== null) { missed = !missed; return draw(); }
     push(async () => { const p = find(target); if (p && p.outcome !== 'double_faute') accept(await edit('set', { id: p.id, first_fault: !p.first_fault })); });
   };
-  const change = (action, extra = {}) => () => push(async () => { if (find(target)) accept(await edit(action, { id: target, ...extra })); });
+  const change = (action, extra = {}) => () => push(async () => { if (find(target)) { accept(await edit(action, { id: target, ...extra })); check.follow(); } });
 
   function open(point) {
     if (!point) return;
@@ -94,8 +103,8 @@ export function handView(root, video, { refresh, go }) {
     player.play();
     draw();
   }
-  const move = (step) => { const i = points.indexOf(find(target)); open(i < 0 ? points.at(-1) : points[i + step]); };
-  const resume = () => { cancel(); target = points.at(-1)?.id ?? null; player.seek(reached()); player.play(); draw(); };
+  const move = (step) => { check.quit(); const i = points.indexOf(find(target)); open(i < 0 ? points.at(-1) : points[i + step]); };
+  const resume = () => { check.quit(); cancel(); target = points.at(-1)?.id ?? null; player.seek(reached()); player.play(); draw(); };
 
   const ACTIONS = {
     Enter: () => (begun === null ? begin() : finish()),
@@ -106,13 +115,13 @@ export function handView(root, video, { refresh, go }) {
     ArrowDown: () => move(1),
     Escape: cancel,
     Backspace: () => (begun === null ? change('delete')() : cancel()),
-    z: () => (begun === null ? push(async () => { if (canUndo) accept(await edit('undo')); }) : cancel()),
+    z: () => (begun === null ? push(async () => { if (canUndo) { accept(await edit('undo')); check.follow(true); } }) : cancel()),
     l: change('stretch', { edge: 'end', by: 1 }),
     r: change('stretch', { edge: 'end', by: -0.5 }),
   };
   ACTIONS.Delete = ACTIONS.Backspace;
   const keys = (e) => {
-    const hit = pressed(e), action = hit && (video.by_hand ? verdictKey(hit, { choose, force, fault }) ?? ACTIONS[hit.key] : hit.key === 'Enter' && (() => enable(true)));
+    const hit = pressed(e), action = hit && (video.by_hand ? (begun === null && check.key(hit.key)) || (verdictKey(hit, { choose, force, fault }) ?? ACTIONS[hit.key]) : hit.key === 'Enter' && (() => enable(true)));
     if (!action || (e.repeat && !hit.key.startsWith('Arrow'))) return;
     e.preventDefault();
     if (document.activeElement !== document.body) document.activeElement.blur(); // sinon Entrée réactive le dernier bouton cliqué
@@ -138,17 +147,12 @@ export function handView(root, video, { refresh, go }) {
     const hand = !!video.by_hand, live = begun !== null, point = find(target), names = video.players, todo = points.filter((p) => p.status !== 'valide').length;
     fill(summary, h('h2', {}, `${points.length} point${points.length > 1 ? 's' : ''}`),
       hand && score && scoring(live ? null : point, score, names, (now) => push(async () => accept(await edit('set', { id: point.id, ...now })))),
-      hand && score && doubts(score, names, {
-        open: (a) => (find(a.id) ? open(find(a.id)) : player.seek(Math.max(0, a.t - 3))),
-        // La découpe à la main ajoute elle-même une seconde de chaque côté.
-        add: (a) => push(async () => { const data = await edit('cut', { start: a.span[0] + 1, end: a.span[1] - 1 }); accept(data); open(find(data.show)); toast('Extrait ajouté : il reste à le noter.'); }),
-        nothing: (a) => push(async () => { accept(await edit('nothing', { at: a.t })); toast(`Noté : pas de point à ${clock(a.t)}. Z pour annuler.`); }),
-      }),
+      hand && score && !live && check.brief(),
       hand && points.length > 0 && [
         h('p', { class: 'muted small' }, `Découpé jusqu’à ${clock(reached())} sur ${clock(video.info.duration)}.`),
         h('div', {}, h('button', { onclick: resume }, 'Reprendre là'))],
       hand && todo > 0 && h('p', { class: 'muted small' }, `${todo} ${todo > 1 ? 'retouchés mais pas validés' : 'retouché mais pas validé'} : à vérifier dans l’onglet Points.`));
-    fill(list, points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
+    fill(list, points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => { check.quit(); open(p); } },
       h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)), tag(p, names), called(score, p),
       h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))]));
     list.hidden = !points.length;
@@ -170,6 +174,10 @@ export function handView(root, video, { refresh, go }) {
     }
     fill(title, h('h2', {}, live ? 'Point en cours' : point ? `Point ${points.indexOf(point) + 1}` : 'Entre deux points'),
       live ? since : point && h('span', { class: 'muted' }, `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s`));
+    if (check.on && !live) {
+      fill(panel, check.card());
+      return panel.scrollIntoView({ block: 'nearest' });
+    }
     fill(panel,
       h('div', { class: 'row' },
         h('button', { class: 'main big', onclick: ACTIONS.Enter }, live ? 'Le point est fini' : 'Le point commence', h('kbd', {}, 'Entrée')),

@@ -79,7 +79,15 @@ export function pointsView(root, video, { refresh, go }) {
     if (l.busy) waiting = setTimeout(attempt(async () => { const data = await api(`videos/${video.id}/points`); if (!busy) accept(data); }), 1500);
   }
   const find = (id) => points.find((p) => p.id === id);
-  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning, aside, winners } = data); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length, winners); draw(); };
+  const check = doubts(() => video.players, {
+    visit: (a) => visit(a), redraw: () => draw(), missing: 'place la vidéo à son début et appuie sur A',
+    act: (what, a) => ({
+      add: () => send('add', { at: a.span[0], end: a.span[1] }, false), nothing: () => send('nothing', { at: a.t }, false),
+      drop: () => send('delete', { id: a.id }, false), keep: () => send('set', { id: a.id }, false),
+    })[what](),
+    choice: (a) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
+  });
+  const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning, aside, winners } = data); check.set(score); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length, winners); draw(); };
 
   /** Les questions en cours : points passés, et combien ont eu leur réponse. */
   let asking = null;
@@ -124,8 +132,7 @@ export function pointsView(root, video, { refresh, go }) {
       const data = await api(`videos/${video.id}/points/${action}`, body);
       if (['flip', 'swap', 'undo', 'split', 'merge', 'add'].includes(action)) player.forget();
       accept(data);
-      if (action === 'nothing') toast(`Noté : pas de point à ${clock(body.at)}. Z pour annuler.`);
-      if (action === 'add' && body.end) toast('Extrait ajouté : vérifie sa fin, note-le, puis valide.');
+      if (action === 'add' && body.end) toast('Extrait ajouté à la liste.');
       if (!follow) return;
       if (action === 'stretch') return replay(before, find(before?.id), body.edge);
       const shown = find(data.show) ?? (action === 'undo' ? find(before?.id) ?? points.find((p) => p.end > at) : null);
@@ -135,7 +142,7 @@ export function pointsView(root, video, { refresh, go }) {
       if (action === 'set' && points.length > count) toast(`L’extrait contenait un autre point : je l’ai ajouté juste ${'end' in body ? 'après' : 'avant'}.`);
       if (action === 'split') toast('Coupé en deux. Voici le premier, le second suit dans la liste.');
       if (action === 'set' && shown) player.seek('end' in body ? Math.max(shown.start, shown.end - 1.5) : shown.start);
-    } finally { busy = false; }
+    } finally { busy = false; if (check.on) check.follow(action === 'undo'); }
   });
 
   /** Le point vient de changer de longueur : la boucle le suit, et on revoit l'endroit de la coupe. */
@@ -155,7 +162,7 @@ export function pointsView(root, video, { refresh, go }) {
   const move = (step) => {
     const index = points.findIndex((p) => p.id === current);
     const target = index >= 0 ? points[index + step] : step > 0 ? points.find((p) => p.start > player.time) : points.findLast((p) => p.end < player.time);
-    if (target) open(target);
+    if (target) { check.quit(); open(target); }
   };
   const choose = (key, value) => {
     const p = find(current), now = score?.points[p?.id];
@@ -208,7 +215,7 @@ export function pointsView(root, video, { refresh, go }) {
   };
   const keys = (e) => {
     const hit = pressed(e), key = hit?.key;
-    const action = hit && (verdictKey(hit, { choose, force, fault }) ?? ACTIONS[key]);
+    const action = hit && (check.key(key) ?? verdictKey(hit, { choose, force, fault }) ?? ACTIONS[key]);
     if (!action || (e.repeat && !key.startsWith('Arrow'))) return;
     e.preventDefault();
     if (document.activeElement !== document.body) document.activeElement.blur(); // sinon Espace réactive le dernier bouton cliqué
@@ -218,6 +225,7 @@ export function pointsView(root, video, { refresh, go }) {
 
   const line = matchLine(player, (t) => {
     const near = points.find((p) => t >= p.start && t <= p.end);
+    check.quit();
     if (near) return open(near);
     open(null);
     player.seek(t);
@@ -254,10 +262,10 @@ export function pointsView(root, video, { refresh, go }) {
         h('p', { class: 'warn' }, `${aside.count > 1 ? `${aside.count} points validés ne comptent plus` : '1 point validé ne compte plus'} : le début du match est réglé à ${clock(video.match_start)}.`),
         h('div', {}, h('button', { onclick: () => begin.save(aside.back) }, aside.count > 1 ? 'Les reprendre' : 'Le reprendre'))),
       score && scoring(point, score, names, (change) => send('set', { id: point.id, ...change })),
-      score && !asking && questions(score, startAsking),
-      score && doubts(score, names, { open: visit, add: (a) => send('add', { at: a.span[0], end: a.span[1] }), nothing: (a) => send('nothing', { at: a.t }, false), drop: (a) => send('delete', { id: a.id }, false), keep: (a) => send('set', { id: a.id }, false) }),
+      score && !asking && !check.on && questions(score, startAsking),
+      score && !asking && check.brief(),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
-    fill(list, ...points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => open(p) },
+    fill(list, ...points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => { check.quit(); open(p); } },
       h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)),
       tag(p, names), called(score, p),
       h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))]));
@@ -267,13 +275,16 @@ export function pointsView(root, video, { refresh, go }) {
       h('span', { class: 'muted' }, point ? `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s` : 'Appuie sur A pour ajouter un point ici.'));
     title.style.marginBottom = '10px';
     clip.show(point, rhythm);
-    const answering = asking && point;
+    const answering = check.on || (asking && point);
     edges.hidden = !point || answering;
     begin.el.hidden = !!answering;
 
     const none = !point;
     panel.style.marginTop = '10px';
-    if (answering) return fill(panel, question(point));
+    if (answering) {
+      fill(panel, check.on ? check.card() : question(point));
+      return panel.scrollIntoView({ block: 'nearest' });
+    }
     fill(panel, 
       h('div', { class: 'stack', style: { gap: '8px' } },
         verdict(point, names, { choose, fault, now: score?.points[point?.id] }),
@@ -318,6 +329,7 @@ export function pointsView(root, video, { refresh, go }) {
     if (first) return;
     const [data, pace] = await Promise.all([api(`videos/${video.id}/points`), api(`videos/${video.id}/rythme`)]);
     ({ ball, winners, score } = data);
+    check.set(score);
     rhythm = pace;
     player.balls.clear();
     tracking.draw(ball, points.length, winners);
