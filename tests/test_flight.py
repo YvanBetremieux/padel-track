@@ -89,10 +89,41 @@ def test_who_loses_the_point(camera):
     assert ending([there, back], camera, 3) == (0, "sol")
     assert ending([there, back], camera, 1.2) == (1, "sol")  # point fini avant : c'était de l'autre côté
     assert ending([fly(0, (3, 3, 1), 0.9, (6, 19.8, 1.8))], camera, 2) == (0, "vitre")  # sans rebond : la faute est à celui qui frappe
-    assert ending([fly(0, (3, 3, 1), 0.6, (6, 14, 2))], camera, 2) == (1, "vol")  # perdue de vue en l'air
+    assert ending([fly(0, (3, 3, 2), 1, (6, 14, 1))], camera, 2) == (1, "vol")  # perdue de vue en l'air
+    assert ending([fly(0, (3, 3, 1), 0.6, (6, 16, 3))], camera, 2) == (0, "dehors")  # pareil, mais bien trop longue
+    assert ending([fly(0, (3, 17, 1), 0.6, (6, 4, 3))], camera, 2) == (1, "dehors")
     assert ending([], camera, 2) is None
     ghost = fly(1, (5, 14, 1), 2, (5, 0.2, 2.2))  # quelque chose qui bouge à peine ressemble à une balle devant la caméra
     assert ending([there, ghost], camera, 3) == (1, "sol")
+
+
+def test_a_camera_that_shrinks_everything_is_not_chosen(tracks, monkeypatch):
+    """Une focale presque nulle réduit tous les écarts à rien : elle ne doit pas cacher la bonne caméra."""
+    real, calls = flight.least_squares, []
+
+    def solve(gaps, q, **options):
+        found = real(gaps, q, **options)
+        calls.append(found.cost)
+        if len(calls) == 2:
+            found.x, found.cost = np.r_[0.001, found.x[1:9], -57], 0.0
+        return found
+
+    monkeypatch.setattr(flight, "least_squares", solve)
+    found = Camera.find(tracks, LENS.content)
+    assert len(calls) == 3 and found is not None and found.focal > 0.3
+
+
+def test_flights_without_a_camera_are_tried_again(tmp_path, monkeypatch, tracks):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    store.setup()
+    with store.db() as c:
+        for k in (1, 2):
+            c.execute("INSERT INTO videos (id, name, path, info, content, camera) VALUES (?, 'a', 'a', '{}', ?, ?)", [k, json.dumps(LENS.content), None if k == 1 else "[1]"])
+            c.execute("INSERT INTO balls (video_id, start, end, path, flights) VALUES (?, 0, 3, ?, '[]')", [k, json.dumps(shot(RALLY))])
+        assert flight.retry(c) == [1] and flight.waiting(c, 1) == [0] and not flight.waiting(c, 2)
+    flight.work_out(1, tracks)
+    with store.db() as c:
+        assert store.get_video(c, 1)["camera"] and flight.retry(c) == [] and not flight.waiting(c, 1)
 
 
 def test_flights_are_kept_and_redone_when_the_court_changes(tmp_path, monkeypatch, tracks):

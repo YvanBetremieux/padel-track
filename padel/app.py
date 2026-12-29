@@ -146,8 +146,8 @@ async def lifespan(_: FastAPI):
                     pts.segment(c, row["id"], 0)  # le curseur compensait les défauts de l'ancienne : au milieu
     with db(alone=True) as c:  # ce qui avait été commencé avant que la balle se suive toute seule, sans refaire les copies
         begun = "SELECT id FROM videos WHERE copy_of IS NULL AND id IN (SELECT video_id FROM balls)"
-        for row in c.execute(begun).fetchall():
-            then_the_ball(c, row["id"])
+        for video_id in {*(row["id"] for row in c.execute(begun)), *flight.retry(c)}:
+            then_the_ball(c, video_id)
     runner.start()
     yield
     runner.stop()

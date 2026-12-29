@@ -529,7 +529,7 @@ def services(c: sqlite3.Connection, video_id: int) -> list[tuple[serves.Point, i
 
 
 # À quel point ce que montre la balle dit vrai : (justes, faux) sur un premier match vérifié à la main, pris pour dix points.
-TRUST = {"sol": (7.5, 2.5), "vitre": (5.5, 4.5), "vol": (5.5, 4.5)}
+TRUST = {"sol": (7.5, 2.5), "vitre": (5.5, 4.5), "dehors": (7.5, 2.5), "vol": (5.5, 4.5)}
 CLEAR = 0.8  # au-delà, le gagnant proposé n'est plus une question : vrai 12 fois sur 13 sur ce match, une fois les jeux connus
 
 

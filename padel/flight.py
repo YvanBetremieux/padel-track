@@ -91,9 +91,13 @@ class Camera:
         look = np.array([[1, 0, 0], [0, -np.sin(down), -np.cos(down)], [0, np.cos(down), -np.sin(down)]])
         starts = [np.r_[f, 0, -0.3, 0, Rotation.from_matrix(look).as_rotvec(), 5, -1, 3] for f in (0.8, 1.05, 1.3)]
         tries = [least_squares(gaps, q, x_scale="jac", loss="soft_l1", f_scale=2, max_nfev=80) for q in starts]
-        q = min(tries, key=lambda r: r.cost).x
+        # Une focale presque nulle réduit tous les écarts à rien : à écarter avant de choisir, pas après.
+        likely = [r for r in tries if 0.3 < r.x[0] < 4 and 1 < r.x[9] < 12 and -15 < r.x[8] < 5]
+        if not likely:
+            return None
+        q = min(likely, key=lambda r: r.cost).x
         error = np.median(np.hypot(*gaps(q)[: 2 * len(pos)].reshape(-1, 2).T))
-        return cls(q, content) if error < WORST and 1 < q[9] < 12 and -15 < q[8] < 5 else None
+        return cls(q, content) if error < WORST else None
 
 
 @dataclass
@@ -112,6 +116,13 @@ class Flight:
         speed = np.linalg.norm(np.subtract(self.b, self.a)) / max(self.t1 - self.t0, 1e-3)
         inside = all(abs(x - 5) < 6.5 and -1 < y < 21 for x, y, _ in (self.a, self.b))
         return bool(self.error < 2 * NOISE and self.count >= 6 and 3 < speed < 40 and inside)
+
+    def lands(self) -> float:
+        """Longueur où la balle toucherait le sol si rien ne l'arrêtait."""
+        span, down = max(self.t1 - self.t0, 1e-3), -GRAVITY[2]
+        rise = (self.b[2] - self.a[2]) / span - down * span / 2  # vitesse verticale à la fin du vol
+        left = (rise + (rise**2 + 2 * down * max(self.b[2], 0)) ** 0.5) / down
+        return float(self.b[1] + (self.b[1] - self.a[1]) / span * left)
 
     def to_list(self) -> list:
         a, b = (np.round(p, 2).tolist() for p in (self.a, self.b))
@@ -233,20 +244,22 @@ def ending(found: list[Flight], camera: Camera, end: float) -> tuple[int, str] |
     """Côté qui perd le point (0 : proche, 1 : opposé) d'après le dernier passage du filet, et ce qui l'indique.
 
     « sol » : la balle a rebondi chez lui. « vitre » : elle y est arrivée sans rebond, c'est donc l'autre qui perd.
-    « vol » : on l'a perdue de vue avant.
+    « dehors » : perdue de vue en l'air, elle filait au-delà du fond, donc pareil. « vol » : perdue de vue avant.
     """
     away = lambda p: np.linalg.norm(np.subtract(p, camera.place)) > BLIND
     sure = [f for f in found if f.t0 < end and f.sound() and away(f.a) and away(f.b)]
-    ends = sorted((t, p) for f in sure for t, p in ((f.t0, f.a), (f.t1, f.b)))
-    sides = [(p, int(p[1] > 10)) for _, p in ends if abs(p[1] - 10) > 1]  # au filet, le côté ne veut rien dire
+    ends = sorted((t, p, f.lands()) for f in sure for t, p in ((f.t0, f.a), (f.t1, f.b)))
+    sides = [(p, int(p[1] > 10), lands) for _, p, lands in ends if abs(p[1] - 10) > 1]  # au filet, le côté ne veut rien dire
     crossed = [there for here, there in zip(sides, sides[1:]) if here[1] != there[1]]
     if not crossed:
         return None
-    (x, y, z), side = crossed[-1]
+    (x, y, z), side, lands = crossed[-1]
     if z < LOW:
         return side, "sol"
     if not 1 <= y <= 19 or abs(x - 5) > 4.7:
         return 1 - side, "vitre"
+    if lands > 20 if side else lands < 0:
+        return 1 - side, "dehors"
     return side, "vol"
 
 
@@ -277,6 +290,13 @@ def work_out(video_id: int, tracks: Tracks, on_part=lambda part: None) -> None:
                 c.execute("UPDATE videos SET camera = ? WHERE id = ?", [json.dumps(camera.q.tolist()), video_id])
             c.execute("UPDATE balls SET flights = ? WHERE video_id = ? AND start = ?", [json.dumps([f.to_list() for f in found]), video_id, start])
         on_part((i + 1) / len(todo))
+
+
+def retry(c: sqlite3.Connection) -> list[int]:
+    """Matchs où la balle est suivie, mais dont la caméra n'avait pas été trouvée : leurs vols sont à refaire."""
+    lost = "SELECT id FROM videos WHERE camera IS NULL AND id IN (SELECT video_id FROM balls)"
+    c.execute(f"UPDATE balls SET flights = NULL WHERE video_id IN ({lost})")
+    return [r["id"] for r in c.execute(lost)]
 
 
 def forget(c: sqlite3.Connection, video_id: int) -> None:

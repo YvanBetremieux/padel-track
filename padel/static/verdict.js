@@ -28,7 +28,7 @@ export function winner(p) {
 export function proposal(point, now, names) {
   if (!point || !now || winner(point) !== null || ['double_faute', LET].includes(point.outcome)) return null;
   const team = now.chance >= 0.5 ? 0 : 1, trust = Math.max(now.chance, 1 - now.chance), who = teams(names);
-  const seen = { sol: (n) => `la balle a rebondi chez ${who[n]} sans revenir`, vitre: (n) => `la balle est sortie sans rebondir, jouée par ${who[n]}`, vol: (n) => `la balle est partie chez ${who[n]} et je l’ai perdue de vue` };
+  const seen = { sol: (n) => `la balle a rebondi chez ${who[n]} sans revenir`, vitre: (n) => `la balle est sortie sans rebondir, jouée par ${who[n]}`, dehors: (n) => `la balle filait au-delà de la vitre du fond, jouée par ${who[n]}`, vol: (n) => `la balle est partie chez ${who[n]} et je l’ai perdue de vue` };
   const why = now.ball && `${seen[now.ball.how](now.ball.loser)}.`;
   if (trust < 0.6) return { team: null, text: ['Je ne sais pas.', why && ` Je vois seulement que ${why}`] };
   const say = trust >= 0.8 ? 'Je propose' : 'Peut-être';
