@@ -88,7 +88,7 @@ export function pointsView(root, video, { refresh, go }) {
     // Le doute suivant dépend de la réponse : il s'affiche quand le score est refait.
     act: (what, a) => {
       if (given === a) return; // appuyer deux fois ne répond qu'une fois
-      const change = { add: ['add', { at: a.span?.[0], end: a.span?.[1] }], nothing: ['nothing', { at: a.t }], drop: ['delete', { id: a.id }] }[what];
+      const change = { add: ['add', { at: a.span?.[0], end: a.span?.[1] }], nothing: ['nothing', { at: a.t }], drop: ['delete', { id: a.id }], first: ['first', { id: a.id }] }[what];
       if (change) { given = a; send(...change, false).then(() => { given = null; }); }
       // Une réponse à un doute confirme, même si c'est ce qui était déjà noté.
       else soon(say)({ id: a.id, ...{ keep: { sure: true }, let: { outcome: LET }, team0: { winner: 0, sure: true }, team1: { winner: 1, sure: true } }[what] });
@@ -167,6 +167,7 @@ export function pointsView(root, video, { refresh, go }) {
       h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, left ? `Encore ${left} question${left > 1 ? 's' : ''}. Z pour revenir sur une réponse.` : 'C’est noté, je refais le score…'),
         replayed(point, choose),
         h('button', { onclick: () => { asking.skipped.add(current); ask(); } }, 'Je ne sais pas'),
+        h('button', { onclick: () => send('first', { id: current }), title: 'Elle est réunie au point qui suit, noté « 2e balle »' }, 'Seulement la première balle'),
         h('button', { onclick: remove }, 'Ce n’est pas un point'),
         h('button', { onclick: () => { asking = null; draw(); } }, 'Arrêter')));
   }
@@ -214,7 +215,7 @@ export function pointsView(root, video, { refresh, go }) {
       await box.sent();
       const at = player.time, before = find(current), count = points.length;
       const data = await api(`videos/${video.id}/points/${action}`, body);
-      if (['flip', 'swap', 'undo', 'split', 'merge', 'add'].includes(action)) player.forget();
+      if (['flip', 'swap', 'undo', 'split', 'merge', 'first', 'add'].includes(action)) player.forget();
       if (action === 'merge' && data.show !== current) { // réuni avec le précédent : c'est lui qui reste
         if (asking?.now === current) asking.now = data.show;
         current = data.show;
@@ -358,7 +359,10 @@ export function pointsView(root, video, { refresh, go }) {
   function draw() {
     const point = find(current), index = points.indexOf(point), names = video.players;
     const valid = points.filter((p) => p.status === 'valide').length;
-    fill(summary, 
+    // Points notés un par un : ce qui fausse leur score passe avant les jeux pas encore notés.
+    const noted = valid > 0 && !!score?.alerts.some((a) => !a.settled);
+    const steps = [score && !asking && !check.on && !naming && questions(score, startAsking, noted), score && !asking && !naming && check.brief(noted)];
+    fill(summary,
       h('h2', {}, `${valid} validés sur ${points.length}`),
       aside && h('div', { class: 'stack small', style: { gap: '6px' } },
         h('p', { class: 'warn' }, `${aside.count > 1 ? `${aside.count} points validés ne comptent plus` : '1 point validé ne compte plus'} : le début du match est réglé à ${clock(video.match_start)}.`),
@@ -368,8 +372,7 @@ export function pointsView(root, video, { refresh, go }) {
       !asking && !check.on && !naming && unsure() && h('div', { class: 'stack small', style: { gap: '6px' } },
         h('p', { class: 'warn' }, `À partir de ${clock(unsure().at)}, j’ai pu confondre ${pair(unsure().team).join(' et ')} : leurs tenues se ressemblent.`),
         h('div', {}, h('button', { onclick: startNaming }, 'Vérifier les prénoms'))),
-      score && !asking && !check.on && !naming && questions(score, startAsking),
-      score && !asking && !naming && check.brief(),
+      ...(noted ? steps.reverse() : steps),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
     rows(points.length ? lines(points, point, score, names, (id) => { check.quit(); open(find(id)); }) : [['vide', String(video.match_start), () => h('p', { class: 'muted', style: { padding: '16px' } }, video.match_start ? `Aucun point trouvé après le début du match (${clock(video.match_start)}). Si l’analyse s’arrête avant, relance-la dans l’onglet Analyse.` : 'Aucun point trouvé. Pousse la découpe vers « Garder plus », ou ajoute-les avec la touche A.')]]);
     line.draw(points, point);

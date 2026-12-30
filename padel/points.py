@@ -384,6 +384,12 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
                     "first_fault": max(point["first_fault"], after["first_fault"]), "score": point["score"],
                     "server": point["server"] or after["server"],
                     "near_team": point["near_team"], "status": "propose", "manual": 1}]  # fmt: skip
+    elif action == "first":  # cet extrait n'est que la première balle, ratée : elle rejoint le point, tel qu'il est noté
+        if after is None:
+            raise BadEdit("Pas de point suivant auquel réunir cette première balle.")
+        changed = [{**after, "id": point["id"], "start": point["start"], "first_fault": 1, "score": point["score"] or after["score"],
+                    "server": after["server"] or point["server"], "near_team": point["near_team"],
+                    "opens": after["opens"] if point["opens"] is None else point["opens"], "manual": 1}]  # fmt: skip
     elif action == "swap":
         team = body["team"]
         point["manual"] = 1
@@ -416,9 +422,9 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
     remember(c, video_id)
     for p in changed:
         _save(c, video_id, p)
-    if action == "merge":
+    if action in ("merge", "first"):
         c.execute("DELETE FROM points WHERE id = ?", [after["id"]])
-    if action in ("split", "merge", "flip") or (action == "set" and len(changed) > 1):
+    if action in ("split", "merge", "first", "flip") or (action == "set" and len(changed) > 1):
         _identify(c, video_id, keep_teams=True)
     return target
 
@@ -698,6 +704,8 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
         if fault and p["player"]:  # c'est le serveur, quelqu'un l'a dit
             side = read[-1].side if read else None
             read = [*read[:-1], score.Serve(p["start"], p["player"], side)]
+        if p["first_fault"]:  # la première balle, ratée, n'est pas un autre point
+            read = [s for s in read if s is read[-1] or s.player != read[-1].player or read[-1].t - s.t > score.FIRST[1]]
         clips.append(score.Clip(p["id"], p["start"], p["end"], winner(p), p["server"], p["score"], read, fault,
                                 p["status"] == "valide" or bool(p["manual"]),
                                 told.get(p["id"], {}).get("chance", 0.5), _real([seen[k][0] for k in mine], bool(seen)), bool(p["sure"]), p["outcome"] == LET,

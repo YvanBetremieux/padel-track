@@ -16,6 +16,7 @@ BEAM, NEAR = 150, 9.0  # états gardés, et jusqu'à quel écart du meilleur
 SURE = 2.5  # écart à partir duquel un score est affiché comme sûr
 CERTAIN = 0.95  # à partir de cette probabilité, on tient le gagnant d'un jeu pour connu
 DOUBTFUL = 0.8  # en dessous, un extrait que personne n'a vérifié n'est peut-être pas un point
+FIRST = 6.5, 35.0  # première balle ratée : secondes du service à la fin de l'extrait, et jusqu'au service suivant
 
 # Ce que coûte chaque entorse. Une issue notée par quelqu'un vaut plus que ce que le logiciel croit voir.
 FLIPPED, SKIPPED, TWICE = 4.0, 5.0, 1.0  # issue inversée, extrait qui n'est pas un point, ou qui répète le précédent
@@ -335,9 +336,12 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
         state, so_far = to, coming
     # Le même joueur ressert du même côté juste après : le point a peut-être été remis.
     turn = lambda serves, k: (serves[k].player, serves[k].side) if serves and serves[k].side is not None else None
-    again = {a.id for a, b in zip(clips, clips[1:]) if turn(a.serves, -1) and turn(a.serves, -1) == turn(b.serves, 0)}
+    again = {a.id: (a, b) for a, b in zip(clips, clips[1:]) if turn(a.serves, -1) and turn(a.serves, -1) == turn(b.serves, 0)}
     for alert in out["alerts"]:
         alert["again"] = alert["id"] in again
+        # Arrêté aussitôt après le service, et resservi sans attendre : plutôt une première balle ratée.
+        a, b = again.get(alert["id"], (None, None))
+        alert["first"] = bool(a) and a.end - a.serves[-1].t < FIRST[0] and b.serves[0].t - a.serves[-1].t < FIRST[1]
     for alert in out["alerts"]:  # dans un jeu dont le score est sûr, ce doute ne change plus rien
         game_ = out["games"][alert["game"]] if alert["game"] < len(out["games"]) else None
         # Sauf si c'est son dernier point : celui qui le gagne gagne le jeu.

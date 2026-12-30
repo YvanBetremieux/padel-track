@@ -101,26 +101,29 @@ export function recap(score, point, points, names, { open, set, place }) {
 }
 
 /** Ce qu'il faut encore demander pour connaître le score : d'abord qui gagne chaque jeu. `ask` commence les questions. */
-export function questions(score, ask) {
-  const { games, points } = score.ask, total = score.games.length;
+export function questions(score, ask, noted) {
+  const { games, points } = score.ask, total = score.games.length, first = games.length > 0 && !noted;
   if (!games.length && !points.length) return null;
   return h('div', { class: 'stack small', style: { gap: '6px' } },
     games.length > 0
-      ? h('p', {}, `J’hésite sur le gagnant de ${games.length} jeu${games.length > 1 ? 'x' : ''} sur ${total}. Une question par jeu suffit : qui gagne son dernier point ?`)
+      ? h('p', {}, `J’hésite sur le gagnant de ${games.length} jeu${games.length > 1 ? 'x' : ''} sur ${total}. Une question par jeu suffit : qui gagne son dernier point ?${noted ? ' Pas la peine si tu notes tous les points : tes notes y répondent.' : ''}`)
       : h('p', { class: 'muted' }, `${total > 1 ? `Les ${total} jeux ont leur gagnant. ` : total ? 'Le jeu a son gagnant. ' : ''}Dans les jeux, ${points.length} point${s(points.length)} reste${points.length > 1 ? 'nt' : ''} incertain${s(points.length)}.`),
-    h('div', {}, h('button', { class: games.length ? 'main' : '', onclick: ask }, games.length ? `Répondre à ${games.length} question${s(games.length)}` : 'Lever les doutes')));
+    h('div', {}, h('button', { class: first ? 'main' : '', onclick: ask }, games.length ? `Répondre à ${games.length} question${s(games.length)}` : 'Lever les doutes')));
 }
 
-const AGAIN = 'Le même joueur ressert du même côté juste après : le point a peut-être été remis.';
+const AGAIN = 'Le même joueur ressert du même côté juste après : première balle ratée, ou point remis.';
+const FIRST = 'L’extrait s’arrête juste après le service, et le même joueur ressert du même côté : sans doute une première balle ratée.';
+const again = (a) => (a.first ? FIRST : AGAIN);
 
 /**
  * Les endroits où le score doute, un à la fois. `visit` montre l'endroit, `act(quoi, doute)` applique une réponse
- * (add, nothing, drop, keep, let), `names` rend les joueurs, `choice` dessine les deux équipes, `redraw` redessine la page,
+ * (add, nothing, drop, keep, let, first), `names` rend les joueurs, `choice` dessine les deux équipes, `redraw` redessine la page,
  * `longer` rend les boutons qui allongent un clip trop court, `missing` dit comment ajouter soi-même un point oublié.
  */
 export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
   let score = null, now = null, all = false, passed = [];
   const replays = (a) => a.id && a.kind !== 'deux'; // un extrait qui contient deux points se coupe d'abord
+  const early = (a) => ['faux', 'double', 'premiere'].includes(a.kind); // peut n'être que la première balle du point suivant
   const id = (a) => `${a.kind} ${a.id ?? a.t}`, by = (a) => (a.winner === null || a.winner === undefined ? '' : `, gagné par ${teams(names())[a.winner]}`);
   // D'abord ce qui se corrige d'une touche, puis les extraits douteux, puis les points oubliés dont on ne voit aucune trace.
   const rank = (a) => (a.kind === 'faux' ? 1 : a.kind === 'oublie' && !a.span ? 2 : 0);
@@ -128,8 +131,8 @@ export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
   const left = () => open().filter((a) => !passed.includes(id(a)));
   const say = {
     oublie: (a) => ['Un point a-t-il été oublié ici ?', `Le compte tombe juste avec un point de plus${by(a)}.${a.span ? '' : ` Si tu le vois, ${missing}.`}`, a.span && ['Oui, l’ajouter', 'add'], [a.span ? 'Non, ce n’est pas un point' : 'Il ne manque rien ici', 'nothing']],
-    faux: (a) => ['Est-ce un point ?', a.again ? AGAIN : a.sure ? 'Je pense que non.' : 'Je ne suis pas sûr.', ['Oui, c’est un point', 'keep'], ['Non, le supprimer', 'drop']],
-    double: (a) => ['Cet extrait est-il un nouveau point ?', a.again ? AGAIN : 'Il répète peut-être le précédent.', ['Oui, c’est un nouveau point', 'keep'], ['Non, le supprimer', 'drop']],
+    faux: (a) => ['Est-ce un point ?', a.again ? again(a) : a.sure ? 'Je pense que non.' : 'Je ne suis pas sûr.', ['Oui, c’est un point', 'keep'], ['Non, le supprimer', 'drop']],
+    double: (a) => ['Cet extrait est-il un nouveau point ?', a.again ? again(a) : 'Il répète peut-être le précédent.', ['Oui, c’est un nouveau point', 'keep'], ['Non, le supprimer', 'drop']],
     premiere: () => ['Est-ce vraiment une double faute ?', 'Le même joueur ressert du même côté juste après : ce n’était peut-être que la première balle.', ['Oui, c’en est une', 'keep'], ['Non, supprimer l’extrait', 'drop']],
     deux: (a) => ['Y a-t-il deux points dans cet extrait ?', `Si oui, place la vidéo entre les deux et coupe avec C, même si le premier a été remis${a.winner === null || a.winner === undefined ? '' : `. Le premier serait${by(a).slice(1)}`}.`],
     issue: (a) => ['Qui gagne ce point ?', a.turn ? `C’est le dernier du jeu. Juste après, ${names()[a.serves - 1]} sert, alors que c’était au tour de ${names()[a.turn - 1]} : le jeu est peut-être à l’autre équipe.` : 'Le jeu ne tombe pas juste avec ce qui est noté.'],
@@ -156,27 +159,29 @@ export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
       if (!now) return null;
       const [, , yes, no] = say[now.kind](now);
       if (now.kind === 'issue' && 'ty'.includes(key)) return answer(`team${'ty'.indexOf(key)}`);
-      return key === 'Enter' ? next : key === 'o' && yes ? answer(yes[1]) : key === 'n' && no ? answer(no[1]) : key === 'e' && replays(now) ? answer('let') : key === 'o' || key === 'n' ? () => {} : null;
+      return key === 'Enter' ? next : key === 'o' && yes ? answer(yes[1]) : key === 'n' && no ? answer(no[1]) : key === 'e' && replays(now) ? answer('let') : key === 'b' && early(now) ? answer('first') : key === 'o' || key === 'n' ? () => {} : null;
     },
-    /** Dans le résumé : une phrase et un bouton, quel que soit leur nombre. */
-    brief() {
+    /** Dans le résumé : une phrase et un bouton, quel que soit leur nombre. `noted` : les points sont notés un par un, c'est donc par là qu'on commence. */
+    brief(noted = false) {
       const need = open(false).length, rest = open(true).length - need;
       if (now || !(need + rest)) return null;
       const start = (every) => () => { all = every; passed = []; show(left()[0]); };
       return h('div', { class: 'stack small', style: { gap: '6px' } },
         h('p', { class: need ? 'warn' : 'muted' }, need
-          ? `${need} endroit${s(need)} ${need > 1 ? 'peuvent' : 'peut'} encore fausser le score.${score.ask.games.length ? ' Tes réponses en régleront une partie.' : ''}`
+          ? `${need} endroit${s(need)} ${need > 1 ? 'peuvent' : 'peut'} encore fausser le score.${score.ask.games.length && !noted ? ' Tes réponses en régleront une partie.' : ''}`
           : `${rest} extrait${s(rest)} douteux, sans effet sur le score des jeux.`),
-        h('div', {}, h('button', { onclick: start(!need) }, need ? `${need > 1 ? 'Les' : 'Le'} vérifier` : `${rest > 1 ? 'Les' : 'Le'} voir`)));
+        h('div', {}, h('button', { class: need && noted ? 'main' : '', onclick: start(!need) }, need ? `${need > 1 ? 'Les' : 'Le'} vérifier` : `${rest > 1 ? 'Les' : 'Le'} voir`)));
     },
     /** Sous la vidéo : la question en cours. */
     card() {
-      const [ask, why, yes, no] = say[now.kind](now), again = replays(now), answers = [yes, no, again].filter(Boolean).length, count = left().filter((a) => id(a) !== id(now)).length + 1;
+      const [ask, why, yes, no] = say[now.kind](now), replay = replays(now), first = early(now), answers = [yes, no, replay, first].filter(Boolean).length, count = left().filter((a) => id(a) !== id(now)).length + 1;
       return h('div', { class: 'asking stack', style: { gap: '8px' } },
         h('b', {}, ask), h('span', { class: 'muted small' }, why),
         now.kind === 'issue' && choice(now, (_, team) => answer(`team${team}`)()),
-        answers > 0 && h('div', { class: answers > 2 ? 'choices three' : 'choices two' }, yes && h('button', tap(answer(yes[1])), h('span', {}, yes[0]), h('kbd', {}, 'O')), no && h('button', tap(answer(no[1])), h('span', {}, no[0]), h('kbd', {}, 'N')),
-          again && h('button', tap(answer('let')), h('span', {}, 'Point à remettre'), h('kbd', {}, 'E'))),
+        answers > 0 && h('div', { class: answers === 3 ? 'choices three' : 'choices two' },
+          first && h('button', { class: now.first || now.kind === 'premiere' ? 'guess' : '', title: 'Elle est réunie au point qui suit, noté « 2e balle »', ...tap(answer('first')) }, h('span', {}, 'Seulement la première balle'), h('kbd', {}, 'B')),
+          yes && h('button', tap(answer(yes[1])), h('span', {}, yes[0]), h('kbd', {}, 'O')), no && h('button', tap(answer(no[1])), h('span', {}, no[0]), h('kbd', {}, 'N')),
+          replay && h('button', tap(answer('let')), h('span', {}, 'Point à remettre'), h('kbd', {}, 'E'))),
         longer?.(),
         h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, `${count > 1 ? `Encore ${count}` : 'C’est le dernier'}, à ${clock(now.t)}. Z pour annuler une réponse.`),
           passed.length > 0 && h('button', { onclick: back }, 'Précédent'), h('button', { onclick: next }, 'Suivant', h('kbd', {}, 'Entrée')), h('button', { onclick: stop }, 'Arrêter')));

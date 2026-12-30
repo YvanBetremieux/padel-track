@@ -907,6 +907,21 @@ def test_a_missed_first_serve_stays_with_the_start_of_the_point(client, clip):
     assert do("cut", start=last + 2.2, end=last + 5)[-1] == 1  # refait : ce qu'on en a dit reste
 
 
+def test_an_extract_with_only_the_missed_first_ball_joins_its_point(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    early, point, *others = client.get(f"{url}/points").json()["points"]
+    client.post(f"{url}/points/set", json={"id": early["id"], "player": 3, "outcome": "directe"})  # noté à tort comme un point
+    client.post(f"{url}/points/set", json={"id": point["id"], "player": 2, "outcome": "gagnant"})
+    before = client.post(f"{url}/points/validate", json={"id": point["id"]}).json()["points"]
+    joined, *rest = client.post(f"{url}/points/first", json={"id": early["id"]}).json()["points"]
+    assert (joined["start"], joined["end"]) == (early["start"], point["end"]) and [p["id"] for p in rest] == [p["id"] for p in others]
+    # Ce qui était noté sur le point reste, validation comprise.
+    assert [joined[k] for k in ("player", "outcome", "status", "first_fault")] == [2, "gagnant", "valide", 1]
+    assert client.post(f"{url}/points/undo", json={}).json()["points"] == before
+    assert client.post(f"{url}/points/first", json={"id": before[-1]["id"]}).status_code == 400  # rien ne suit
+
+
 def test_server_and_score_are_proposed_and_can_be_corrected(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"

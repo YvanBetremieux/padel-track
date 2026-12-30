@@ -90,7 +90,10 @@ def test_a_replayed_point_counts_for_nobody():
     first = Clip(99, at.start - 14, at.start - 4, None, serves=[Serve(at.start - 13, at.serves[0].player, at.serves[0].side)])
     clips.insert(8, first)
     alerts = read(clips)["alerts"]
-    assert [(a["kind"], a["id"], a["again"]) for a in alerts] == [("double", 99, True)]
+    assert [(a["kind"], a["id"], a["again"], a["first"]) for a in alerts] == [("double", 99, True, False)]
+    first.end = first.start + 5  # arrêté aussitôt après le service : plutôt une première balle ratée
+    assert [a["first"] for a in read(clips)["alerts"]] == [True]
+    first.end = at.start - 4
     first.let = True
     board = read(clips)
     assert board["alerts"] == [] and not board["points"][99]["counts"] and board["points"][99]["server"] == at.serves[0].player
