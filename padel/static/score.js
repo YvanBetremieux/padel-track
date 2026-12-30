@@ -78,17 +78,31 @@ function sets(score) {
   return out.filter(Boolean);
 }
 
+/** Le score que certains systèmes affichent dans l'image, une fois lu : ce qu'il apporte, et quelle équipe est sur sa première ligne. */
+function shownScore(score, team, side) {
+  const { tally } = score, seen = score.games.findLastIndex((g) => g.shown) + 1;
+  if (!tally) return null;
+  const text = tally.used ? `Le score affiché dans la vidéo est d’accord${seen > 1 ? ` jusqu’au jeu ${seen}` : seen ? ' sur le premier jeu' : ''}.`
+    : tally.lost ? 'Un score est affiché dans la vidéo, mais je ne sais pas encore quelle équipe est sur sa première ligne.'
+      : tally.team === -1 ? 'Un score est affiché dans la vidéo, mais tu as choisi de ne pas t’en servir.' : 'Le score affiché dans la vidéo ne colle pas avec les points : je ne m’en sers pas.';
+  const option = (value, label) => h('option', { value, selected: value === (tally.auto ? '' : tally.team) }, label);
+  return h('div', { class: 'row small shown' }, h('span', { class: tally.lost ? 'warn' : 'muted' }, text),
+    h('label', { class: 'row' }, 'Sa première ligne (TEAM A)', h('select', { onchange: (e) => side(e.target.value === '' ? null : +e.target.value) },
+      option('', tally.auto && tally.used ? `${team[tally.team]} (automatique)` : 'Automatique'), team.map((t, i) => option(i, t)), option(-1, 'Ne pas m’en servir'))));
+}
+
 /**
  * Tout le match en bas de page : un tableau par set, une colonne par jeu, et les points du jeu en cours. Un clic y mène.
  * `open(id)` montre un point, `set` corrige celui-ci, `place(vrai ou faux)` dit s'il commence un jeu ; null : au logiciel de voir.
+ * `side(équipe)` dit laquelle est sur la première ligne du score affiché dans la vidéo.
  */
-export function recap(score, point, points, names, { open, set, place }) {
+export function recap(score, point, points, names, { open, set, place, side }) {
   if (!score?.now?.call || !(score.games.length + score.now.clips.length)) return null;
   const all = sets(score), team = teams(names), here = point && score.points[point.id]?.game, find = (id) => points.find((p) => p.id === id);
   const game = all.flat().find((g) => g.rank === here), first = game?.clips[0] === point?.id;
   const column = (g) => h('button', { class: 'col', 'aria-current': g.rank === here && 'true', disabled: !g.clips.length, onclick: () => open(g.clips[0]),
     'aria-label': `Jeu ${g.rank + 1}, ${g.games.join('-')}`,
-    title: [`Jeu ${g.rank + 1}`, g.start != null && `à ${clock(g.start)}`, g.server && `${names[g.server - 1]} sert`, g.winner === null ? 'pas fini' : `gagné par ${team[g.winner]}`, !g.sure && 'à confirmer'].filter(Boolean).join(', ') },
+    title: [`Jeu ${g.rank + 1}`, g.start != null && `à ${clock(g.start)}`, g.server && `${names[g.server - 1]} sert`, g.winner === null ? 'pas fini' : `gagné par ${team[g.winner]}`, g.shown ? 'confirmé par le score affiché' : !g.sure && 'à confirmer'].filter(Boolean).join(', ') },
     h('span', { class: 'muted' }, g.rank + 1),
     [0, 1].map((i) => h('span', { class: g.winner === i ? 'won' : 'lost' }, g.games[i], g.winner === i && !g.sure && '?')));
   const chip = (id) => {
@@ -97,6 +111,7 @@ export function recap(score, point, points, names, { open, set, place }) {
   };
   return h('section', { class: 'panel stack recap' },
     h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Score du match'), h('span', { class: 'muted small' }, 'Clique sur un jeu pour y aller. « ? » : à confirmer.')),
+    shownScore(score, team, side),
     h('div', { class: 'sets' }, all.map((games, i) => h('div', { class: 'set' },
       h('div', { class: 'who' }, h('b', { class: 'small' }, `Set ${i + 1}`), team.map((t) => h('span', { title: t }, t))),
       h('div', { class: 'cols' }, games.map(column))))),
@@ -104,6 +119,7 @@ export function recap(score, point, points, names, { open, set, place }) {
       h('div', { class: 'row' }, h('b', {}, `Jeu ${game.rank + 1}`),
         h('span', { class: 'muted small' }, [game.server && `${names[game.server - 1]} sert`, game.winner === null ? 'pas fini' : `gagné par ${team[game.winner]}`].filter(Boolean).join(', '))),
       h('div', { class: 'chips' }, game.clips.map(chip)),
+      game.given && h('p', { class: 'muted small' }, `Le score affiché donne ce jeu à ${team[game.winner]}, alors que tes notes ne tombent pas juste : les joueurs ont dû compter autrement. Tes notes ne changent pas.`),
       h('div', { class: 'row small' }, h('span', { class: 'muted' }, 'Point dans le mauvais jeu ?'),
         first ? game.rank > 0 && h('button', { onclick: () => place(false) }, `Il finit le jeu ${game.rank}`) : h('button', { onclick: () => place(true) }, 'Un nouveau jeu commence à ce point'),
         point.opens !== null && h('button', { onclick: () => place(null) }, 'Remettre en automatique')),
@@ -233,7 +249,7 @@ export function games(stats, names, setGolden) {
         h('option', { value: '', selected: score.auto }, `Automatique : ${rule}`),
         h('option', { value: 'av', selected: !score.auto && !score.golden }, 'Avantages'),
         h('option', { value: 'or', selected: !score.auto && score.golden }, 'Point en or'))),
-      h('p', { class: 'muted small' }, score.legible ? 'Compté d’après tous les extraits, validés ou non, et contrôlé par les services : l’autre équipe sert dès qu’un jeu est fini.' : 'Compté d’après tous les extraits, validés ou non. Sans lire les services, un point oublié ne peut pas être repéré.')),
+      h('p', { class: 'muted small' }, `${score.legible ? 'Compté d’après tous les extraits, validés ou non, et contrôlé par les services : l’autre équipe sert dès qu’un jeu est fini.' : 'Compté d’après tous les extraits, validés ou non. Sans lire les services, un point oublié ne peut pas être repéré.'}${score.tally?.used ? ' Les jeux sont aussi vérifiés avec le score affiché dans la vidéo.' : ''}`)),
     score.games.length > 0 && h('div', { class: 'panel scroll' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Au service', 'Jeu gagné par', 'Points joués', 'Jeux'].map((t) => h('th', { scope: 'col' }, t)))),
       h('tbody', {}, score.games.map((g) => h('tr', { style: { '--c': COLORS[g.server ?? 0] || 'transparent' } },

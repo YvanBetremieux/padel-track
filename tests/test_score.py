@@ -183,7 +183,7 @@ def test_what_was_said_by_hand_wins():
     board = read(clips)
     assert calls(board, [4, 5]) == ["15-30", "15-40"] and board["points"][5]["games"] == [3, 4]
     assert board["points"][5]["server"] == 4 and board["points"][0]["games"] == [0, 0]
-    assert read([]) == {"golden": False, "points": {}, "games": [], "sets": [], "alerts": [], "now": None}
+    assert read([]) == {"golden": False, "points": {}, "games": [], "sets": [], "alerts": [], "now": None, "cost": 0.0, "used": False}
 
 
 def test_someone_can_say_that_nothing_is_missing():

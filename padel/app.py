@@ -153,6 +153,9 @@ async def lifespan(_: FastAPI):
         begun = "SELECT DISTINCT id FROM videos JOIN balls ON video_id = id WHERE copy_of IS NULL OR model < ?"
         for video_id in {*(row["id"] for row in c.execute(begun, [ball.MODEL])), *flight.retry(c)}:
             then_the_ball(c, video_id)
+        for row in c.execute("SELECT id, path FROM videos WHERE tally IS NULL AND id NOT IN (SELECT video_id FROM jobs WHERE kind = 'tableau')").fetchall():
+            if Path(row["path"]).exists():
+                add_job(c, row["id"], "tableau")
     runner.start()
     yield
     runner.stop()
@@ -263,6 +266,7 @@ def add_video(body: NewVideo):
             [path.stem, str(path), json.dumps(info), json.dumps(content), *(last or (None, None))],
         ).lastrowid
         add_job(c, video_id, "import")
+        add_job(c, video_id, "tableau")
         result = describe(c, video_id)
     runner.wake.set()
     return result
@@ -278,7 +282,7 @@ def start_over(video_id: int):
         names = {r["name"] for r in c.execute("SELECT name FROM videos")}
         plain = re.sub(r" \(essai \d+\)$", "", video["name"])
         name = next(n for k in itertools.count(2) if (n := f"{plain} (essai {k})") not in names)
-        kept = "path, info, content, calibration, players, match_start, margin_before, margin_after, frames_by, golden, camera"
+        kept = "path, info, content, calibration, players, match_start, margin_before, margin_after, frames_by, golden, camera, tally, tally_team"
         copy = c.execute(
             f"INSERT INTO videos (name, copy_of, {kept}) SELECT ?, coalesce(copy_of, id), {kept} FROM videos WHERE id = ?",
             [name, video_id],
@@ -531,6 +535,8 @@ def control(job_id: int, action: str):
             else:
                 if row and row["kind"] == "balle":
                     c.execute("UPDATE videos SET ball = 0 WHERE id = ?", [row["video_id"]])  # elle non plus
+                elif row and row["kind"] == "tableau":
+                    c.execute("UPDATE videos SET tally = '[]' WHERE id = ?", [row["video_id"]])
                 c.execute("DELETE FROM jobs WHERE id = ? AND status IN ('pause', 'erreur')", [job_id])
     else:
         raise HTTPException(404)
@@ -738,6 +744,18 @@ def golden_point(video_id: int, body: Golden):
     with db(alone=True) as c:
         find(c, video_id)
         c.execute("UPDATE videos SET golden = ? WHERE id = ?", [body.on, video_id])
+        return review(c, video_id)
+
+
+class Tally(BaseModel):
+    team: int | None = Field(None, ge=-1, le=1)  # équipe de la première ligne ; -1 : ne pas s'en servir ; None : d'après les points
+
+
+@app.post("/api/videos/{video_id}/tableau")
+def tally_team(video_id: int, body: Tally):
+    with db(alone=True) as c:
+        find(c, video_id)
+        c.execute("UPDATE videos SET tally_team = ? WHERE id = ?", [body.team, video_id])
         return review(c, video_id)
 
 

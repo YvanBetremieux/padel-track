@@ -63,5 +63,5 @@ export function statsView(root, video, { refresh }) {
 
   load();
   draw();
-  return { update: (_, finished) => { draw(); if (finished.includes('analyse') || finished.includes('balle')) load(); } };
+  return { update: (_, finished) => { draw(); if (finished.includes('analyse') || finished.includes('balle') || finished.includes('tableau')) load(); } };
 }

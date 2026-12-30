@@ -2,11 +2,12 @@
 
 import json
 import sqlite3
+from collections.abc import Callable
 from functools import lru_cache
 
 import numpy as np
 
-from padel import blame, flight, learn, score, serves
+from padel import blame, flight, learn, score, serves, tally
 from padel.store import CUT, db, folder, get_video
 from padel.tracks import (
     OPENING, Activity, Tracks, activity, another, compare, identify, margins, movement, players_of, rallies, widen,
@@ -20,6 +21,7 @@ FIELDS = (
 )  # fmt: skip
 
 
+SIDED = 2.0  # indices de plus pour dire seul quelle équipe est sur la première ligne du tableau de la vidéo
 HAND = 1.0, 1.0  # secondes gardées autour d'un point découpé à la main
 
 
@@ -714,7 +716,7 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
     loose = [serve(k, min(points, key=lambda p: abs(p["start"] - seen[k][0].start))) for k in free if seen[k][0].start < limit]
     video = get_video(c, video_id)
     golden, nothing = video["golden"], [p["start"] for p in load(c, video_id, "rien")]
-    board = score.read(clips, loose, None if golden is None else bool(golden), nothing)
+    board = _with_tally(video, lambda shown: score.read(clips, loose, None if golden is None else bool(golden), nothing, shown))
     for alert in board["alerts"]:
         if alert["kind"] == "oublie":
             alert["span"] = _forgotten(c, video, points, [seen[k][0] for k in free], alert["t"])
@@ -732,13 +734,35 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
     return {**board, "ask": _questions(board, by_id), "auto": golden is None, "legible": bool(seen)}
 
 
+_teams: dict[tuple, int] = {}  # équipe de la première ligne, quand il n'y a plus de doute : le score ne se calcule alors qu'une fois
+
+
+def _with_tally(video: dict, read: Callable[[list], dict]) -> dict:
+    """Le score, aidé du tableau de la vidéo quand il est rempli et qu'on sait quelle équipe est sur sa première ligne."""
+    shown, team = tally.history(video["tally"] or []), video["tally_team"]
+    if not shown or team == -1:
+        return {**read([]), "tally": {"team": team, "auto": False, "used": False, "lost": False} if shown else None}
+    known = video["id"], tuple(shown)
+    tried = (team,) if team is not None else (_teams[known],) if known in _teams else (0, 1)
+    ways = {k: [(t, (b, a, d, e) if k else (a, b, e, d)) for t, (a, b, e, d) in shown] for k in tried}
+    boards = {k: read(way) for k, way in ways.items()}
+    best = min(boards, key=lambda k: (not boards[k]["used"], boards[k]["cost"]))
+    board, other = boards[best], boards.get(1 - best)
+    if other and board["used"] and other["cost"] - board["cost"] > 5 * SIDED:
+        _teams[known] = best
+    # `lost` : sans certitude sur les équipes, mieux vaut demander que compter les jeux à l'envers.
+    lost = bool(other and other["used"] and other["cost"] - board["cost"] < SIDED)
+    board = read([]) if lost else board
+    return {**board, "tally": {"team": best if board["used"] else team, "auto": team is None, "used": board["used"], "lost": lost}}
+
+
 def _questions(board: dict, points: dict[int, dict]) -> dict[str, list[int]]:
     """Points dont il faut demander le gagnant, les plus incertains d'abord : le dernier de chaque jeu, qui dit qui le gagne, puis les autres."""
     doubt = {
         i: abs(now["chance"] - 0.5) for i, now in board["points"].items()
         if winner(points[i]) is None and points[i]["outcome"] != "double_faute" and now["counts"]
     }  # fmt: skip
-    last = {game["clips"][-1] for game in board["games"] if game["clips"]}
+    last = {game["clips"][-1] for game in board["games"] if game["clips"] and not game["shown"]}
     return {
         "games": sorted((i for i, d in doubt.items() if i in last and d < score.CERTAIN - 0.5), key=doubt.get),
         "points": sorted((i for i, d in doubt.items() if i not in last and d < CLEAR - 0.5), key=doubt.get),

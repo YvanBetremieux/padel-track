@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from padel import flight
+from padel import flight, tally
 from padel import points as pts
 from padel.audio import hits
 from padel.court import Court
@@ -54,7 +54,7 @@ class Job:
     def run(self) -> None:
         if not self.source.exists():
             raise FileNotFoundError(f"Le fichier vidéo a été déplacé ou supprimé : {self.source}")
-        result = {"import": self.prepare, "analyse": self.analyse, "balle": self.ball, "export": self.export}[self.kind]()
+        result = {"import": self.prepare, "analyse": self.analyse, "balle": self.ball, "tableau": self.board, "export": self.export}[self.kind]()
         with db() as c:
             if result is None:  # elle laisse passer une autre tâche, et reprendra après
                 c.execute("UPDATE jobs SET status = 'attente', message = '' WHERE id = ? AND status = 'en cours'", [self.id])
@@ -81,6 +81,14 @@ class Job:
             self.tell(0.95, "Repérage des frappes dans le son", force=True)
             np.save(home / "hits.npy", hits(self.source))
         return {"secondes": round(time.monotonic() - began, 1)}
+
+    def board(self) -> dict:
+        """Lit le tableau de score incrusté dans la vidéo, s'il y en a un."""
+        length = self.video["info"]["duration"]
+        changes = tally.follow(self.source, length, lambda t: self.tell(t / length, "Lecture du score affiché"))
+        with db() as c:
+            c.execute("UPDATE videos SET tally = ? WHERE id = ?", [json.dumps(changes), self.video["id"]])
+        return {"changements": len(changes)}
 
     def analyse(self) -> dict:
         """Détecte les joueurs image par image, puis fait le suivi et la découpe en points."""

@@ -976,6 +976,28 @@ def test_server_and_score_are_proposed_and_can_be_corrected(client, clip):
     assert client.post(f"{url}/point-en-or", json={"on": None}).json()["score"]["auto"]
 
 
+def test_the_board_shown_in_the_video_is_read_once_and_can_be_set_aside(client, clip):
+    video_id = client.post("/api/videos", json={"path": str(clip)}).json()["id"]
+    url = f"/api/videos/{video_id}"
+    assert sorted(j["kind"] for j in wait(client, video_id)) == ["import", "tableau"]
+    assert client.get(url).json()["tally"] == []  # lu : il n'y en a pas dans cette vidéo
+    follow(detections(MATCH)).save(store.folder(video_id) / "tracks.npz")
+    with store.db() as c:
+        c.execute("UPDATE videos SET info = json_set(info, '$.duration', 108.0) WHERE id = ?", [video_id])
+        pts.segment(c, video_id, 0)
+    assert client.get(f"{url}/points").json()["score"]["tally"] is None
+    with store.db() as c:  # un tableau rempli avant le premier point : la vidéo commence en plein set
+        c.execute("UPDATE videos SET tally = '[[0, 0, 0, 0, 3, 1], [900, 890, 0, 0, 4, 1]]' WHERE id = ?", [video_id])
+    first = lambda board: next(iter(board["points"].values()))["games"]
+    for team, games in ((0, [3, 1]), (1, [1, 3]), (-1, [0, 0])):
+        board = client.post(f"{url}/tableau", json={"team": team}).json()["score"]
+        assert first(board) == games and board["tally"]["used"] == (team >= 0) and not board["tally"]["auto"]
+    assert client.post(f"{url}/tableau", json={"team": 2}).status_code == 422
+    assert client.post(f"{url}/tableau", json={"team": None}).json()["score"]["tally"]["auto"]
+    copy = client.post(f"{url}/recommencer").json()
+    assert copy["tally"] == client.get(url).json()["tally"] and not [j for j in copy["jobs"] if j["kind"] == "tableau"]
+
+
 def test_measures_hold_the_match_and_nothing_personal(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"

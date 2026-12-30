@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS videos (
     ball INTEGER NOT NULL DEFAULT 1,         -- suivre la balle toute seule après chaque analyse
     camera TEXT,                             -- où est la caméra, retrouvée d'après les joueurs (voir flight.py)
     golden INTEGER,                          -- 1 : point en or, 0 : avantages ; NULL : d'après les points
+    tally TEXT,                              -- chaque score du tableau incrusté dans la vidéo (voir tally.py) ; NULL : pas encore lu
+    tally_team INTEGER,                      -- équipe de sa première ligne, 0 ou 1 ; -1 : ne pas s'en servir ; NULL : d'après les points
     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS jobs (
@@ -143,6 +145,8 @@ def setup() -> bool:
             ("points", "server", "INTEGER"),
             ("points", "score", "TEXT"),
             ("videos", "golden", "INTEGER"),
+            ("videos", "tally", "TEXT"),
+            ("videos", "tally_team", "INTEGER"),
             ("videos", "ball", "INTEGER NOT NULL DEFAULT 1"),
             ("videos", "camera", "TEXT"),
             ("balls", "flights", "TEXT"),
@@ -173,7 +177,7 @@ def get_video(c: sqlite3.Connection, video_id: int) -> dict | None:
     if row is None:
         return None
     video = dict(row)
-    for key in ("info", "content", "calibration", "players"):
+    for key in ("info", "content", "calibration", "players", "tally"):
         video[key] = json.loads(video[key]) if video[key] else None
     return video
 

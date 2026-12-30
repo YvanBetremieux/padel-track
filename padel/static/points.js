@@ -353,6 +353,7 @@ export function pointsView(root, video, { refresh, go }) {
     if (scissors.disabled === !!inside) scissors.disabled = !inside;
   };
 
+  const shownBy = (team) => later(async () => { const data = await api(`videos/${video.id}/tableau`, { team }); if (!gone) { accept(data); draw(); } });
   /** Depuis le tableau du bas : montre ce point, et remonte à la vidéo. */
   const visitGame = (id) => { check.quit(); asking = null; open(find(id)); title.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
   const tool = (label, key, action, disabled) => h('button', { disabled, onclick: action }, label, h('kbd', {}, key));
@@ -377,7 +378,7 @@ export function pointsView(root, video, { refresh, go }) {
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
     rows(points.length ? lines(points, point, score, names, (id) => { check.quit(); open(find(id)); }, check.about) : [['vide', String(video.match_start), () => h('p', { class: 'muted', style: { padding: '16px' } }, video.match_start ? `Aucun point trouvé après le début du match (${clock(video.match_start)}). Si l’analyse s’arrête avant, relance-la dans l’onglet Analyse.` : 'Aucun point trouvé. Pousse la découpe vers « Garder plus », ou ajoute-les avec la touche A.')]]);
     line.draw(points, point);
-    fill(match, score && recap(score, point, points, names, { open: visitGame, set: (change) => send('set', { id: point.id, ...change }), place: (opens) => send('game', { id: point.id, opens }) }));
+    fill(match, score && recap(score, point, points, names, { open: visitGame, set: (change) => send('set', { id: point.id, ...change }), place: (opens) => send('game', { id: point.id, opens }), side: shownBy }));
     fill(title, h('h2', {}, point ? `Point ${index + 1}` : 'Lecture libre'),
       h('span', { class: 'muted' }, point ? `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s` : 'Appuie sur A pour ajouter un point ici.'));
     title.style.marginBottom = '10px';
@@ -428,10 +429,10 @@ export function pointsView(root, video, { refresh, go }) {
     const fresh = points.length - count;
     if (waiting && fresh > 0) toast(`${fresh} nouveau${fresh > 1 ? 'x' : ''} point${fresh > 1 ? 's' : ''} à valider.`);
   });
-  /** La balle vient d'être suivie dans un point de plus : son trajet apparaît, sans toucher au reste de la page. */
+  /** La balle vient d'être suivie dans un point de plus, ou le score affiché vient d'être lu : la page en profite, sans rien changer d'autre. */
   let shown = null;
   const follow = attempt(async () => {
-    const job = video.jobs.find((j) => j.kind === 'balle'), now = job && `${job.id} ${job.params.points ?? 0} ${job.status}`;
+    const now = ['balle', 'tableau'].map((kind) => video.jobs.find((j) => j.kind === kind)).map((job) => job && `${job.id} ${job.params.points ?? 0} ${job.status}`).join();
     if (now === shown) return;
     if (shown === null) { shown = now; return; }
     if (turn.busy || box.busy) return; // au prochain passage

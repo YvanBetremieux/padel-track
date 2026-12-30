@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from math import exp, log
 
+from padel.tally import Shown, ahead
+
 MATE = {0: 0, 1: 2, 2: 1, 3: 4, 4: 3}
 CALLS = ("0", "15", "30", "40")
 BEAM, NEAR = 150, 9.0  # états gardés, et jusqu'à quel écart du meilleur
@@ -24,6 +26,9 @@ HIDDEN, GLIMPSED, INSIDE = 4.0, 1.2, 0.0  # point oublié sans indice, avec un s
 CONFIRMED = 20.0  # issue inversée, ou point mis dans un autre jeu, alors que quelqu'un l'a dit
 ORDER, AGAIN, UNKNOWN = 4.0, 1.5, 0.7  # serveur hors de son tour ; même équipe qui sert encore au set suivant ; gagnant inconnu
 MIDGAME = 2.0  # changer de côté en plein jeu : seul le jeu décisif le permet. Moins cher que d'écarter un extrait pour l'éviter
+OFF, GIVEN = 1.5, 3.5  # à chaque point, jeux qui contredisent le tableau de la vidéo ; jeu donné alors que les points ne le disent pas
+LATE = 60  # secondes laissées aux joueurs pour remplir le tableau après le dernier point
+ASTRAY = 0.15  # au-delà de cette part de points contredits, le tableau ne parle pas de ce match
 FALSE = 3.0  # double faute qui n'était que la première balle
 
 
@@ -85,6 +90,8 @@ class _Slot:
     server: int | None = None
     score: dict | None = None
     fault: bool = False
+    shown: tuple[Shown | None, Shown | None] | None = None  # tableau de la vidéo au début du point, et ce qu'il dira ensuite
+    off: float = OFF  # prix d'un compte qui le contredit
 
 
 # État avant un point : points de chaque équipe, serveur, serveur du jeu d'avant, jeux de chaque équipe, sets finis.
@@ -130,7 +137,19 @@ def after(state: tuple, winner: int, golden: bool) -> list[tuple[float, tuple]]:
     return [(0.0 if not turn or n == turn else ORDER, (0, 0, n, s, *games, sets)) for n in foes]
 
 
-def _slots(clips: list[Clip], loose: list[Serve], nothing: list[float] = ()) -> list[_Slot]:
+@lru_cache(maxsize=1 << 17)
+def _tally(ga: int, gb: int, sets: tuple) -> Shown:
+    return sum(a > b for a, b in sets), sum(a < b for a, b in sets), ga, gb
+
+
+@lru_cache(maxsize=1 << 17)
+def _off(ga: int, gb: int, sets: tuple, shown: tuple) -> bool:
+    """Le tableau est rempli après coup : les vrais jeux sont entre ce qu'il dit et ce qu'il dira."""
+    now, (low, high) = _tally(ga, gb, sets), shown
+    return not ((low is None or ahead(low, now)) and (high is None or ahead(now, high)))
+
+
+def _slots(clips: list[Clip], loose: list[Serve], nothing: list[float] = (), shown: list = ()) -> list[_Slot]:
     out, last = [], None
     for clip in clips:
         since = (last.end if last else 0) - 1
@@ -150,8 +169,13 @@ def _slots(clips: list[Clip], loose: list[Serve], nothing: list[float] = ()) -> 
             there, gone = -log(clip.real), min(gone, -log(1 - clip.real))
         if clip.sure or clip.score or clip.server or clip.opens is not None or clip.ends is not None:  # quelqu'un l'a dit, ou en a donné le score ou le serveur : c'est un point
             gone = 1e6
-        out.append(_Slot(clip, clip.start, there, gone, clip.winner, main, clip.server, clip.score, clip.fault))
+        k = sum(t <= clip.start for t, _ in shown)
+        now = (shown[k - 1][1] if k else None, shown[k][1] if k < len(shown) else None) if shown else None
+        out.append(_Slot(clip, clip.start, there, gone, clip.winner, main, clip.server, clip.score, clip.fault, now))
         last = clip
+    # Rempli juste après le dernier point : le jeu qu'il finit compte aussi.
+    if late := [value for t, value in shown if last.start < t < last.end + LATE]:
+        out.append(_Slot(None, last.end, 1e6, 0.0, shown=(late[-1], None), off=4 * OFF))
     return out
 
 
@@ -172,37 +196,45 @@ def _set(state: tuple, score: dict) -> tuple:
     return (*score["points"], *state[2:4], *score["games"], state[6])
 
 
-_last: dict[tuple[bool, bool], tuple] = {}  # par règle : le calcul d'avant, étape par étape
+def _won(state: tuple, winner: int, golden: bool) -> list[tuple[float, tuple]]:
+    """Le jeu finit ici pour cette équipe, quels que soient les points."""
+    last = (6, 0) if state[4] == state[5] == 6 else (3, 0)
+    return after((*(last if winner == 0 else last[::-1]), *state[2:]), winner, golden)
 
 
-def _run(slots: list[_Slot], golden: bool, known: bool):
+_last: dict[tuple, tuple] = {}  # par règle : le calcul d'avant, étape par étape
+
+
+def _run(slots: list[_Slot], golden: bool, known: bool, games: tuple[int, int] = (0, 0), shown: tuple = ()):
     """Tous les chemins vraisemblables. Rend les arcs de chaque étape et le meilleur prix total.
 
     Une correction ne change rien à ce qui la précède : jusque-là, le calcul d'avant est repris tel quel.
     """
-    before, steps, layers = _last.get((golden, known), ([], [], []))
+    key = golden, known, games, shown
+    before, steps, layers = _last.get(key, ([], [], []))
     same = next((k for k, (a, b) in enumerate(zip(slots, before)) if a != b), min(len(slots), len(before)))
     steps, layers = steps[:same], layers[:same]
     if same:
         layer = layers[-1]
     elif known:  # le premier serveur peut être n'importe qui
-        layer = {(0, 0, s, 0, 0, 0, ()): 0.0 for s in (1, 2, 3, 4)}
+        layer = {(0, 0, s, 0, *games, ()): 0.0 for s in (1, 2, 3, 4)}
     else:
-        layer = {START: 0.0}
+        layer = {(*START[:4], *games, ()): 0.0}
     for slot in slots[same:]:
         arcs, coming = [], {}
         for state, so_far in layer.items():
             here = _set(state, slot.score) if slot.score else state
             turned = slot.clip and slot.clip.moved and slot.t == slot.clip.start and here[:2] != (0, 0) and not here[4] == here[5] == 6
             midgame = MIDGAME if turned else 0.0  # vrai même si cet extrait n'est pas un point : écarter celui-ci n'arrange rien
+            if slot.shown and _off(*here[4:], slot.shown):
+                midgame += slot.off
             options = [(slot.gone + midgame, here, None)]
             seen = _seen(slot, here, golden) + slot.there + midgame
             if slot.clip and slot.clip.opens is not None and slot.t == slot.clip.start:
                 seen += CONFIRMED * ((here[0] == here[1] == 0) != slot.clip.opens)
             if slot.clip and slot.clip.ends is not None and slot.t == slot.clip.start:  # le jeu finit ici, quoi que disent les points
                 w, begun = slot.clip.ends, here[:2] != (0, 0) or here[4] == here[5] == 6
-                last = (6, 0) if here[4] == here[5] == 6 else (3, 0)
-                for more, to in after((*(last if w == 0 else last[::-1]), *here[2:]), w, golden):
+                for more, to in _won(here, w, golden):
                     cost = seen + more + CONFIRMED * (not begun)
                     arcs.append((state, here, to, cost, w))
                     coming[to] = min(coming.get(to, 1e9), so_far + cost)
@@ -220,6 +252,8 @@ def _run(slots: list[_Slot], golden: bool, known: bool):
                 else:
                     price = (CONFIRMED if slot.clip.sure else FLIPPED) * (w != noted)
                 options += [(seen + price + more, to, w) for more, to in after(here, w, golden)]
+                if slot.shown and here[:2] != (0, 0):  # les joueurs ont compté autrement : le jeu finit quand même là
+                    options += [(seen + GIVEN + more, to, w) for more, to in _won(here, w, golden) if not _off(*to[4:], slot.shown)]
             for cost, to, winner in options:
                 arcs.append((state, here, to, cost, winner))
                 if so_far + cost < coming.get(to, 1e9):
@@ -229,7 +263,9 @@ def _run(slots: list[_Slot], golden: bool, known: bool):
         layer = {state: cost for cost, state in kept}
         steps.append((slot, [arc for arc in arcs if arc[2] in layer]))
         layers.append(layer)
-    _last[golden, known] = slots, steps, layers
+    if len(_last) > 8 and key not in _last:
+        _last.clear()
+    _last[key] = slots, steps, layers
     return steps, min(layer.values()), layer
 
 
@@ -273,20 +309,24 @@ def _call(state: tuple, golden: bool) -> list[str]:
     return [CALLS[a], CALLS[b]]
 
 
-def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None, nothing: list[float] = ()) -> dict:
+def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None, nothing: list[float] = (), shown: list[tuple[float, Shown]] = ()) -> dict:
     """Score avant chaque point, jeux joués et anomalies.
 
     `golden` : point en or ; None, ce qui colle le mieux. `nothing` : instants où l'on sait qu'il ne manque aucun point.
+    `shown` : sets et jeux lus sur le tableau de la vidéo, à chaque changement.
     """
     if not clips:
-        return {"golden": bool(golden), "points": {}, "games": [], "sets": [], "alerts": [], "now": None}
-    slots = _slots(clips, list(loose), nothing)
+        return {"golden": bool(golden), "points": {}, "games": [], "sets": [], "alerts": [], "now": None, "cost": 0.0, "used": False}
+    rule, slots = golden, _slots(clips, list(loose), nothing, shown)
+    # Vidéo lancée en cours de set : on part du score déjà affiché.
+    first = next((s.shown[0] for s in slots if s.shown and s.shown[0]), None)
+    begun = first[2:] if first and first[:2] == (0, 0) else (0, 0)
     known = any(s.serve or s.server for s in slots)
     if not known:  # sans aucun service, rien ne contredit les notes : on les compte telles quelles
-        slots = [s for s in slots if s.clip]
+        slots = [s for s in slots if s.clip or s.shown]
         for s in slots:
-            s.gone = s.gone if s.gone < SKIPPED and not s.fault else 1e6
-    runs = {rule: _run(slots, rule, known) for rule in ((False, True) if golden is None else (golden,))}
+            s.gone = s.gone if not s.clip or s.gone < SKIPPED and not s.fault else 1e6
+    runs = {way: _run(slots, way, known, begun, tuple(shown)) for way in ((False, True) if golden is None else (golden,))}
     # À égalité d'indices, les avantages : la règle historique.
     golden = runs[True][1] < runs[False][1] - 1 if golden is None else golden
     steps, best, layer = runs[golden]
@@ -301,7 +341,8 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
         ahead.append(rest)
     ahead.reverse()
 
-    out = {"golden": golden, "points": {}, "games": [], "alerts": []}
+    out = {"golden": golden, "points": {}, "games": [], "alerts": [], "cost": best, "used": bool(shown)}
+    told, astray = {value for _, value in shown}, 0
     state = min(ahead[0], key=lambda s: ahead[0][s])
     so_far = {s: 0.0 for s in ahead[0]}
     game, inside, at = {"clips": [], "from": None}, defaultdict(int), {}
@@ -331,6 +372,7 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
             }  # fmt: skip
             game["clips"].append(slot.clip.id)
             at[slot.clip.id] = here
+            astray += bool(slot.shown) and _off(*here[4:], slot.shown)
         out["alerts"] += [{**a, "game": len(out["games"])} for a in _doubts(slot, winner, here, main, sure("winner", winner), real)]
         inside["points"] += winner is not None
         if winner is not None and to[4:] != here[4:]:
@@ -341,6 +383,7 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
                 "server": here[2] or None, "winner": winner, "clips": game["clips"], "points": inside["points"],
                 "games": list(to[4:6]) if to[6] == here[6] else list(to[6][-1]), "set": len(here[6]),
                 "likely": round(likely, 3), "sure": sure("games", here[4:]) and likely >= CERTAIN, "tie": here[4] == here[5] == 6,
+                "shown": _tally(*to[4:]) in told or to[6] != here[6] and (*_tally(*here[4:])[:2], *to[6][-1]) in told,
             })  # fmt: skip
             # Un serveur hors de son tour en plein set : le gagnant du jeu qui vient de finir est peut-être faux.
             turn, last = MATE[here[3]], next((c for c in clips if game["clips"] and c.id == game["clips"][-1]), None)
@@ -350,6 +393,8 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
                                       "serves": to[2], "turn": turn})  # fmt: skip
             game, inside = {"clips": [], "from": None}, defaultdict(int)
         state, so_far = to, coming
+    if astray > ASTRAY * len(clips):
+        return read(clips, loose, rule, nothing)
     _as_told(out, clips, at, golden)
     # Le même joueur ressert du même côté juste après : le point a peut-être été remis.
     turn = lambda serves, k: (serves[k].player, serves[k].side) if serves and serves[k].side is not None else None
@@ -363,7 +408,7 @@ def read(clips: list[Clip], loose: list[Serve] = (), golden: bool | None = None,
         game_ = out["games"][alert["game"]] if alert["game"] < len(out["games"]) else None
         # Sauf si c'est son dernier point : celui qui le gagne gagne le jeu.
         final = alert["kind"] == "issue" and game_ and alert["id"] == game_["clips"][-1]
-        alert["settled"] = bool(game_ and (game_["sure"] and not final or game_["said"]))
+        alert["settled"] = bool(game_ and (game_["sure"] and not final or game_["said"] or game_["shown"]))
     # Un jeu tout noté qui ne tombe pas juste : une seule question, sauf là où l'on voit ce qui cloche.
     odd = {i for i, g in enumerate(out["games"]) if g["odd"]}
     out["alerts"] = [a for a in out["alerts"] if a["game"] not in odd or a["kind"] in ("oublie", "deux") or a["again"]]
@@ -401,13 +446,20 @@ def _as_told(out: dict, clips: list[Clip], at: dict[int, tuple], golden: bool) -
             now = to
         if game is None:
             continue
-        game.update(said=said, odd=None)
-        if said or game["likely"] >= CERTAIN and game["sure"]:
+        game.update(said=said, odd=None, given=False)
+        if said or not game["shown"] and game["likely"] >= CERTAIN and game["sure"]:
             continue
+        found = None
         if won and any(by_id[i].checked and not by_id[i].let for i in ids[ids.index(won["at"]) + 1 :]):
-            game["odd"] = won
+            found = won
         elif now and not won:
-            game["odd"] = {"at": ids[-1], "call": _call(now, golden)}
+            found = {"at": ids[-1], "call": _call(now, golden)}
+        elif won and won["winner"] != game["winner"]:
+            found = won
+        if game["shown"]:  # le tableau de la vidéo l'a dit : rien à demander, même si les points notés disent autre chose
+            game.update(likely=1.0, sure=True, given=bool(found))
+        else:
+            game["odd"] = found
 
 
 def _doubts(slot: _Slot, winner: int | None, here: tuple, main: bool, sure: bool, real: float) -> list[dict]:
