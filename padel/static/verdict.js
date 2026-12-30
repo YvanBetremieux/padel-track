@@ -1,5 +1,5 @@
 // Qui joue la dernière balle, et comment le point se finit : boutons, touches et résumé, partagés par les vues.
-import { COLORS, h, LET, number, OUTCOMES } from './base.js';
+import { COLORS, h, LET, number, OUTCOMES, tap } from './base.js';
 import { teams } from './score.js';
 
 export const OUTCOME_KEYS = { g: 'gagnant', d: 'directe', p: 'provoquee', s: 'double_faute' };
@@ -64,7 +64,7 @@ export function verdictKey({ digit, key }, { choose, force, fault }) {
 export function winning(point, names, { off = !point, choose, now = null }) {
   const won = winner(point), guess = proposal(point, now, names);
   return [
-    h('div', { class: 'choices two' }, teams(names).map((team, i) => h('button', { disabled: off, class: guess?.team === i ? 'guess' : '', 'aria-pressed': String(won === i), onclick: () => choose('winner', i) },
+    h('div', { class: 'choices two' }, teams(names).map((team, i) => h('button', { disabled: off, class: guess?.team === i ? 'guess' : '', 'aria-pressed': String(won === i), ...tap(() => choose('winner', i)) },
       h('span', {}, team), h('kbd', {}, i ? 'Y' : 'T')))),
     guess && h('span', { class: 'muted small' }, guess.text),
   ];
@@ -76,21 +76,21 @@ export function verdict(point, names, { off = !point, choose, fault, now = null 
     h('span', { class: 'small' }, 'Qui gagne le point ?'),
     winning(point, names, { off, choose, now }),
     h('span', { class: 'muted small', style: { marginTop: '4px' } }, 'Pour les stats, si tu veux : qui joue la dernière balle ? Pour une faute, celui qui la rate ; pour une double faute, le serveur.'),
-    h('div', { class: 'choices' }, names.map((name, i) => h('button', { disabled: off, class: guess?.player === i + 1 ? 'guess' : '', style: { '--c': COLORS[i + 1] }, 'aria-pressed': String(point?.player === i + 1), onclick: () => choose('player', i + 1) },
+    h('div', { class: 'choices' }, names.map((name, i) => h('button', { disabled: off, class: guess?.player === i + 1 ? 'guess' : '', style: { '--c': COLORS[i + 1] }, 'aria-pressed': String(point?.player === i + 1), ...tap(() => choose('player', i + 1)) },
       h('span', { class: 'who' }, name), h('kbd', {}, i + 1)))),
     guess && h('span', { class: 'muted small' }, guess.text),
-    h('div', { class: 'choices ends' }, Object.entries(OUTCOME_KEYS).map(([key, value]) => h('button', { disabled: off, 'aria-pressed': String(point?.outcome === value), onclick: () => choose('outcome', value) },
+    h('div', { class: 'choices ends' }, Object.entries(OUTCOME_KEYS).map(([key, value]) => h('button', { disabled: off, 'aria-pressed': String(point?.outcome === value), ...tap(() => choose('outcome', value)) },
       h('span', {}, OUTCOMES[value]), h('kbd', {}, key.toUpperCase())))),
     point?.outcome === 'provoquee' && h('span', { class: 'muted small' }, point.player ? 'Provoquée par quel adversaire ? Facultatif.' : 'Choisis d’abord qui rate la balle, puis qui a provoqué la faute.'),
-    forcers(point).length > 0 && h('div', { class: 'choices two' }, forcers(point).map((n, rank) => h('button', { style: { '--c': COLORS[n] }, 'aria-pressed': String(point.forced_by === n), onclick: () => choose('forced_by', n) },
+    forcers(point).length > 0 && h('div', { class: 'choices two' }, forcers(point).map((n, rank) => h('button', { style: { '--c': COLORS[n] }, 'aria-pressed': String(point.forced_by === n), ...tap(() => choose('forced_by', n)) },
       h('span', { class: 'who' }, names[n - 1]), h('kbd', {}, rank + 5)))),
-    h('div', { class: 'choices ends' }, h('button', { disabled: off || point?.outcome === 'double_faute', title: 'Le point a commencé par un premier service raté. L’extrait montre la seconde balle.', 'aria-pressed': String(secondBall(point)), onclick: fault },
+    h('div', { class: 'choices ends' }, h('button', { disabled: off || point?.outcome === 'double_faute', title: 'Le point a commencé par un premier service raté. L’extrait montre la seconde balle.', 'aria-pressed': String(secondBall(point)), ...tap(fault) },
       h('span', {}, '1re balle ratée'), h('kbd', {}, 'B')), replayed(point, choose, off)),
   ];
 }
 
 /** Point à remettre : une balle d'un autre terrain, un doute sur une balle. */
-export const replayed = (point, choose, off = !point) => h('button', { disabled: off, title: 'Le point est rejoué : il ne compte pour personne, et le même joueur ressert du même côté.', 'aria-pressed': String(point?.outcome === LET), onclick: () => choose('outcome', LET) },
+export const replayed = (point, choose, off = !point) => h('button', { disabled: off, title: 'Le point est rejoué : il ne compte pour personne, et le même joueur ressert du même côté.', 'aria-pressed': String(point?.outcome === LET), ...tap(() => choose('outcome', LET)) },
   h('span', {}, 'À remettre'), h('kbd', {}, 'E'));
 
 /** Ce qu'on sait du point dans la liste : le joueur, et dessous l'issue. Sinon sa durée. */

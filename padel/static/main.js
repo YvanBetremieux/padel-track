@@ -36,8 +36,10 @@ async function begin() {
 
 async function render() {
   clearTimeout(poll);
-  current?.view?.destroy?.();
+  const left = current?.view?.destroy?.();
   current = null;
+  // Les dernières réponses sont enregistrées avant d'ouvrir la suite, par exemple les stats.
+  await Promise.race([left, new Promise((done) => setTimeout(done, 3000))]);
   const target = route();
   if (!target) return library();
   let video;

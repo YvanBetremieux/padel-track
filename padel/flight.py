@@ -305,18 +305,26 @@ def forget(c: sqlite3.Connection, video_id: int) -> None:
     c.execute("UPDATE balls SET flights = NULL WHERE video_id = ?", [video_id])
 
 
+_read: dict[int, tuple] = {}  # par match : ce qui a été lu, ses vols, et la fin déjà trouvée de chaque extrait
+
+
 def endings(c: sqlite3.Connection, video: dict, points: list[dict]) -> dict[int, tuple[int, str]]:
     """Pour chaque point où la balle le montre : l'équipe qui le perd, 0 ou 1, et ce qui l'indique."""
     if not video["camera"]:
         return {}
-    camera = Camera(np.array(json.loads(video["camera"])), tuple(video["content"]))
     rows = c.execute("SELECT flights FROM balls WHERE video_id = ? AND flights IS NOT NULL ORDER BY start", [video["id"]])
-    found = [Flight(*f) for r in rows for f in json.loads(r["flights"])]
-    starts, out = np.array([f.t0 for f in found]), {}
+    source = video["camera"], tuple(video["content"]), [r["flights"] for r in rows]
+    if video["id"] not in _read or _read[video["id"]][0] != source:  # demandé à chaque correction : ne refaire que ce qui a changé
+        found = [Flight(*f) for row in source[2] for f in json.loads(row)]
+        _read[video["id"]] = source, found, np.array([f.t0 for f in found]), {}
+    _, found, starts, known = _read[video["id"]]
+    camera, out = Camera(np.array(json.loads(video["camera"])), tuple(video["content"])), {}
     for p in points:
-        first, last = np.searchsorted(starts, [p["start"] - 1.5 - LONGEST, p["end"]])
-        mine = [f for f in found[first:last] if f.t1 > p["start"] - 1.5]
-        if result := ending(mine, camera, p["end"]):
-            side, how = result
+        span = p["start"], p["end"]
+        if span not in known:
+            first, last = np.searchsorted(starts, [p["start"] - 1.5 - LONGEST, p["end"]])
+            known[span] = ending([f for f in found[first:last] if f.t1 > p["start"] - 1.5], camera, p["end"])
+        if known[span]:
+            side, how = known[span]
             out[p["id"]] = (p["near_team"] - 1 if side == 0 else 2 - p["near_team"], how)
     return out

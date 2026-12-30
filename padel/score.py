@@ -7,6 +7,7 @@ qu'un point manque, est en double ou a été mal noté : on le signale, sans rie
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
 from math import exp, log
 
 MATE = {0: 0, 1: 2, 2: 1, 3: 4, 4: 3}
@@ -82,6 +83,7 @@ class _Slot:
 START = (0, 0, 0, 0, 0, 0, ())
 
 
+@lru_cache(maxsize=1 << 17)
 def server_of(state: tuple) -> int:
     a, b, s, q, ga, gb, _ = state
     if not (ga == gb == 6) or not s:
@@ -90,6 +92,7 @@ def server_of(state: tuple) -> int:
     return order[((a + b + 1) // 2) % 4]
 
 
+@lru_cache(maxsize=1 << 17)
 def after(state: tuple, winner: int, golden: bool) -> list[tuple[float, tuple]]:
     """États possibles après un point gagné par cette équipe, avec leur prix."""
     a, b, s, q, ga, gb, sets = state
@@ -161,14 +164,24 @@ def _set(state: tuple, score: dict) -> tuple:
     return (*score["points"], *state[2:4], *score["games"], state[6])
 
 
+_last: dict[tuple[bool, bool], tuple] = {}  # par règle : le calcul d'avant, étape par étape
+
+
 def _run(slots: list[_Slot], golden: bool, known: bool):
-    """Tous les chemins vraisemblables. Rend les arcs de chaque étape et le meilleur prix total."""
-    if known:  # le premier serveur peut être n'importe qui
+    """Tous les chemins vraisemblables. Rend les arcs de chaque étape et le meilleur prix total.
+
+    Une correction ne change rien à ce qui la précède : jusque-là, le calcul d'avant est repris tel quel.
+    """
+    before, steps, layers = _last.get((golden, known), ([], [], []))
+    same = next((k for k, (a, b) in enumerate(zip(slots, before)) if a != b), min(len(slots), len(before)))
+    steps, layers = steps[:same], layers[:same]
+    if same:
+        layer = layers[-1]
+    elif known:  # le premier serveur peut être n'importe qui
         layer = {(0, 0, s, 0, 0, 0, ()): 0.0 for s in (1, 2, 3, 4)}
     else:
         layer = {START: 0.0}
-    steps = []
-    for slot in slots:
+    for slot in slots[same:]:
         arcs, coming = [], {}
         for state, so_far in layer.items():
             here = _set(state, slot.score) if slot.score else state
@@ -199,6 +212,8 @@ def _run(slots: list[_Slot], golden: bool, known: bool):
         kept = sorted((cost, state) for state, cost in coming.items() if cost <= limit)[:BEAM]
         layer = {state: cost for cost, state in kept}
         steps.append((slot, [arc for arc in arcs if arc[2] in layer]))
+        layers.append(layer)
+    _last[golden, known] = slots, steps, layers
     return steps, min(layer.values()), layer
 
 

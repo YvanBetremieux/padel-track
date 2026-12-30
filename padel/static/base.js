@@ -1,13 +1,14 @@
 // Petits outils partagés par les vues.
 
-export async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
-  const options = { method };
+/** `keepalive` : l'envoi va au bout même si la page se ferme. */
+export async function api(path, body, method = body === undefined ? 'GET' : 'POST', keepalive = false) {
+  const options = { method, keepalive };
   if (body !== undefined) Object.assign(options, { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
   let answer;
   try {
     answer = await fetch(`/api/${path}`, options);
   } catch {
-    throw new Error('Le logiciel ne répond plus. Relance-le depuis le Terminal.');
+    throw Object.assign(new Error('Le logiciel ne répond plus. Relance-le depuis le Terminal.'), { offline: true });
   }
   const data = await answer.json().catch(() => null);
   if (!answer.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : `Erreur ${answer.status}`);
@@ -34,6 +35,35 @@ export function fill(node, ...children) {
   node.replaceChildren(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
   return node;
 }
+
+/** Une longue liste, redessinée à chaque touche : seules les lignes qui ont changé sont refaites. `lines` : [nom, ce qu'on y lit, de quoi la faire]. */
+export function listing(box) {
+  let known = new Map();
+  return (lines) => {
+    const next = new Map();
+    for (const [name, text, make] of lines) next.set(name, known.get(name)?.text === text ? known.get(name) : { text, node: make() });
+    known = next;
+    const nodes = [...next.values()].map((x) => x.node), stay = new Set(nodes);
+    nodes.forEach((node, i) => {
+      const old = box.childNodes[i];
+      if (!old || (old !== node && stay.has(old))) box.insertBefore(node, old ?? null);
+      else if (old !== node) old.replaceWith(node);
+    });
+    while (box.childNodes.length > nodes.length) box.lastChild.remove();
+  };
+}
+
+/** Un bouton qui répond dès qu'on appuie, sans attendre qu'on relâche. Au clavier, il marche comme les autres. */
+export const tap = (action) => ({
+  onpointerdown: (e) => { if (e.button === 0 && !e.currentTarget.disabled) action(e); },
+  onclick: (e) => { if (e.detail === 0) action(e); },
+});
+
+let held = null, release = null;
+addEventListener('pointerdown', () => { held ??= new Promise((done) => { release = done; setTimeout(done, 1000); }); }, true);
+for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => setTimeout(() => { release?.(); held = release = null; }), true);
+/** Tient quand aucun bouton n'est enfoncé : redessiner la page à ce moment-là ferait perdre le clic. */
+export const free = () => held ?? Promise.resolve();
 
 export const $ = (selector) => document.querySelector(selector);
 
@@ -64,7 +94,8 @@ export function long(seconds) {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`;
 }
 
-export const number = (value, digits = 0) => value.toLocaleString('fr-FR', { maximumFractionDigits: digits, minimumFractionDigits: digits });
+const written = [0, 1, 2, 3].map((digits) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: digits, minimumFractionDigits: digits }));
+export const number = (value, digits = 0) => written[digits].format(value);
 export const COLORS = ['', '#ffc53d', '#ff7ab6', '#5be3b0', '#cdb4ff'];
 export const OUTCOMES = { gagnant: 'Coup gagnant', directe: 'Faute directe', provoquee: 'Faute provoquée', double_faute: 'Double faute' };
 export const LET = 'a_remettre'; // point rejoué, qui ne compte pour personne

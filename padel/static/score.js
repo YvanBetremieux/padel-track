@@ -1,5 +1,6 @@
 // Score : tableau d'affichage, serveur, corrections, et endroits où le compte ne tombe pas juste.
-import { attempt, clock, COLORS, h, LET } from './base.js';
+import { attempt, clock, COLORS, h, LET, tap } from './base.js';
+import { tag } from './verdict.js';
 
 export const teams = (names) => [`${names[0]} et ${names[1]}`, `${names[2]} et ${names[3]}`];
 const s = (n) => (n > 1 ? 's' : '');
@@ -16,18 +17,27 @@ export function board(now, names) {
 }
 
 /** Dans la liste : le score avant ce point. */
-export function called(score, p) {
+function called(score, p) {
   const now = score?.points[p.id];
   return h('span', { class: 'muted small' }, now?.call && now.sure ? now.call.join('-') : '');
 }
 
 /** Dans la liste : un titre au début de chaque jeu. */
-export function gameTitle(score, points, i, names) {
+function gameTitle(score, points, i, names) {
   const now = score?.points[points[i].id], before = score?.points[points[i - 1]?.id];
   if (!now?.call || (before?.call && before.game === now.game)) return null;
   return h('div', { class: 'game small' }, h('span', { class: 'grow' }, `Jeu ${now.game + 1}`, now.server && [', sert ', h('span', { style: { color: COLORS[now.server] } }, names[now.server - 1])]),
     (now.sure_games ?? now.sure) ? now.games.join('-') : '?');
 }
+
+/** Les lignes de la liste, avec ce qu'on lit dans chacune : une ligne qui n'a pas changé n'est pas refaite. `open(id)` montre un point. */
+export const lines = (points, point, score, names, open) => points.flatMap((p, i) => {
+  const now = score?.points[p.id], title = gameTitle(score, points, i, names), valid = p.status === 'valide', here = p === point;
+  const text = [i, p.start, p.end, p.player, p.outcome, p.forced_by, p.first_fault, p.winner, valid, here, now?.sure && now.call, ...names].join('|');
+  return [title && [`jeu ${p.id}`, title.textContent, () => title], [p.id, text, () => h('button', { 'aria-current': here && 'true', onclick: () => open(p.id) },
+    h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)), tag(p, names), called(score, p),
+    h('i', { class: `dot ${valid ? 'ok' : ''}`, title: valid ? 'Validé' : 'À vérifier' }))]].filter(Boolean);
+});
 
 /** De quoi corriger le score à ce point. `set` reçoit { server } ou { score }. */
 function fixing(point, score, names, set) {
@@ -165,8 +175,8 @@ export function doubts(names, { visit, act, choice, redraw, missing, longer }) {
       return h('div', { class: 'asking stack', style: { gap: '8px' } },
         h('b', {}, ask), h('span', { class: 'muted small' }, why),
         now.kind === 'issue' && choice(now, (_, team) => answer(`team${team}`)()),
-        answers > 0 && h('div', { class: answers > 2 ? 'choices three' : 'choices two' }, yes && h('button', { onclick: answer(yes[1]) }, h('span', {}, yes[0]), h('kbd', {}, 'O')), no && h('button', { onclick: answer(no[1]) }, h('span', {}, no[0]), h('kbd', {}, 'N')),
-          again && h('button', { onclick: answer('let') }, h('span', {}, 'Point à remettre'), h('kbd', {}, 'E'))),
+        answers > 0 && h('div', { class: answers > 2 ? 'choices three' : 'choices two' }, yes && h('button', tap(answer(yes[1])), h('span', {}, yes[0]), h('kbd', {}, 'O')), no && h('button', tap(answer(no[1])), h('span', {}, no[0]), h('kbd', {}, 'N')),
+          again && h('button', tap(answer('let')), h('span', {}, 'Point à remettre'), h('kbd', {}, 'E'))),
         longer?.(),
         h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, `${count > 1 ? `Encore ${count}` : 'C’est le dernier'}, à ${clock(now.t)}. Z pour annuler une réponse.`),
           passed.length > 0 && h('button', { onclick: back }, 'Précédent'), h('button', { onclick: next }, 'Suivant', h('kbd', {}, 'Entrée')), h('button', { onclick: stop }, 'Arrêter')));

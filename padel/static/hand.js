@@ -1,8 +1,9 @@
 // Découper soi-même, en regardant : une touche au service, une à la fin du point. Ni terrain ni analyse.
-import { api, attempt, clock, COLORS, fill, h, LET, nameFields, number, toast } from './base.js';
+import { api, attempt, clock, COLORS, fill, h, LET, listing, nameFields, number, tap, toast } from './base.js';
+import { edited, outbox, turns } from './edits.js';
 import { matchLine, Player, sound } from './player.js';
-import { board, called, doubts, gameTitle, recap } from './score.js';
-import { blamed, forcers, pressed, tag, verdict, verdictKey, winner, winning } from './verdict.js';
+import { board, doubts, lines, recap } from './score.js';
+import { blamed, forcers, pressed, verdict, verdictKey, winner, winning } from './verdict.js';
 
 const REACTION = 0.4; // secondes entre ce qu'on voit et l'appui, à compter à la vitesse de lecture
 const SPEEDS = { pause: ['Entre les points', [1, 1.5, 2, 3, 4], 2], jeu: ['Pendant les points', [0.5, 1, 1.25, 1.5, 2], 1] };
@@ -11,9 +12,9 @@ const speed = (key) => +(localStorage.getItem(`vitesse-${key}`) ?? SPEEDS[key][2
 export function handView(root, video, { refresh, go }) {
   const player = new Player(video), { media } = player;
   player.overlay = false;
-  let points = [], score = null, canUndo = false, begun = null, target = null, missed = false; // missed : première balle ratée, dans le point en cours
+  let points = [], score = null, canUndo = false, begun = null, target = null, missed = false, gone = false; // missed : première balle ratée, dans le point en cours
 
-  const match = h('div'), title = h('div', { class: 'row title' }), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), list = h('div', { class: 'panel list' });
+  const match = h('div'), title = h('div', { class: 'row title' }), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), list = h('div', { class: 'panel list' }), rows = listing(list);
   const line = matchLine(player, (t) => { player.seek(t); });
   const label = h('span', { class: 'muted' }), button = h('button', { 'aria-label': 'Lecture ou pause', onclick: () => player.toggle() }, '▶'), since = h('span', { class: 'muted' });
   const people = h('div', { class: 'panel stack' }, h('h3', {}, 'Joueurs'),
@@ -38,14 +39,24 @@ export function handView(root, video, { refresh, go }) {
     choice: (a, choose) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
   });
   const answered = ([action, body]) => push(async () => { accept(await edit(action, body)); check.follow(); });
-  const accept = (data) => { ({ points, score, can_undo: canUndo } = data); check.set(score); if (!find(target)) target = null; draw(); };
+  const accept = (data) => { if (gone) return; ({ points, score, can_undo: canUndo } = data); points = box.over(points); canUndo ||= box.busy; check.set(score); if (!find(target)) target = null; draw(); };
 
-  // Les appuis se suivent vite, et la vidéo continue : chacun attend la réponse du précédent, aucun n'est perdu.
-  let turn = Promise.resolve();
-  const push = (task) => (turn = turn.then(attempt(task)));
-  const edit = (action, body = {}) => api(`videos/${video.id}/points/${action}`, body);
+  // Les appuis se suivent vite, et la vidéo continue. Une réponse se voit à la touche et part derrière ;
+  // ce qui change la liste elle-même attend la réponse du logiciel, et ce qu'on tape ensuite attend aussi : rien n'est perdu.
+  const { later: push, soon } = turns();
+  const box = outbox(video, { arrived: (data) => { accept(data); check.follow(); }, lost: async () => accept(await api(`videos/${video.id}/points`)) });
+  const edit = async (action, body = {}) => { await box.sent(); return api(`videos/${video.id}/points/${action}`, body); };
+  const quick = (action, body) => {
+    const one = { action, id: target, ...body };
+    points = edited(points, one);
+    canUndo = true;
+    box.add(one);
+    if (!find(target)) target = null;
+    draw();
+  };
 
   const enable = (on) => push(async () => {
+    await box.sent();
     Object.assign(video, await api(`videos/${video.id}/main`, { on }));
     if (!on) return go(video.id, 'points');
     accept(await api(`videos/${video.id}/points`));
@@ -75,25 +86,22 @@ export function handView(root, video, { refresh, go }) {
     });
   }
   const cancel = () => { begun = null; draw(); };
-  const choose = (key, value) => {
-    if (begun !== null) return finish({ [key]: value });
-    push(async () => {
-      const p = find(target), same = key === 'winner' ? winner(p) === value : p?.[key] === value;
-      if (!p || (key === 'winner' && same && p.player && p.outcome)) return;
-      const player = !same && !check.on && blamed(p, score.points[p.id], video.players, key, value);
-      accept(await edit('set', { id: p.id, ...(player && { player }), [key]: same ? null : value }));
-      check.follow();
-    });
-  };
-  const force = (rank) => begun === null && push(async () => {
-    const p = find(target), n = forcers(p)[rank];
-    if (n) accept(await edit('set', { id: p.id, forced_by: p.forced_by === n ? null : n }));
+  const choose = (key, value) => (begun !== null ? finish({ [key]: value }) : answer(key, value));
+  const answer = soon((key, value) => {
+    const p = find(target), same = key === 'winner' ? winner(p) === value : p?.[key] === value;
+    if (!p || (key === 'winner' && same && p.player && p.outcome)) return;
+    const player = !same && !check.on && blamed(p, score.points[p.id], video.players, key, value);
+    quick('set', { ...(player && { player }), [key]: same ? null : value });
   });
+  const force = (rank) => begun === null && remember(rank);
+  const remember = soon((rank) => { const p = find(target), n = forcers(p)[rank]; if (n) quick('set', { forced_by: p.forced_by === n ? null : n }); });
   /** Pendant le point, note la première balle ratée sans l'arrêter. Après, sur le dernier point. */
   const fault = () => {
     if (begun !== null) { missed = !missed; return draw(); }
-    push(async () => { const p = find(target); if (p && p.outcome !== 'double_faute') accept(await edit('set', { id: p.id, first_fault: !p.first_fault })); });
+    second();
   };
+  const second = soon(() => { const p = find(target); if (p && p.outcome !== 'double_faute') quick('set', { first_fault: !p.first_fault }); });
+  const remove = soon(() => { if (find(target)) quick('delete'); });
   const change = (action, extra = {}) => () => push(async () => { if (find(target)) { accept(await edit(action, { id: target, ...extra })); check.follow(); } });
 
   function open(point) {
@@ -115,7 +123,7 @@ export function handView(root, video, { refresh, go }) {
     ArrowUp: () => move(-1),
     ArrowDown: () => move(1),
     Escape: cancel,
-    Backspace: () => (begun === null ? change('delete')() : cancel()),
+    Backspace: () => (begun === null ? remove() : cancel()),
     v: () => player.mute(),
     z: () => (begun === null ? push(async () => { if (canUndo) { accept(await edit('undo')); check.follow(true); } }) : cancel()),
     l: change('stretch', { edge: 'end', by: 1 }),
@@ -154,9 +162,7 @@ export function handView(root, video, { refresh, go }) {
         h('p', { class: 'muted small' }, `Découpé jusqu’à ${clock(reached())} sur ${clock(video.info.duration)}.`),
         h('div', {}, h('button', { onclick: resume }, 'Reprendre là'))],
       hand && todo > 0 && h('p', { class: 'muted small' }, `${todo} ${todo > 1 ? 'retouchés mais pas validés' : 'retouché mais pas validé'} : à vérifier dans l’onglet Points.`));
-    fill(list, points.flatMap((p, i) => [gameTitle(score, points, i, names), h('button', { 'aria-current': p === point && 'true', onclick: () => { check.quit(); open(p); } },
-      h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)), tag(p, names), called(score, p),
-      h('i', { class: `dot ${p.status === 'valide' ? 'ok' : ''}`, title: p.status === 'valide' ? 'Validé' : 'À vérifier' }))]));
+    rows(lines(points, point, score, names, (id) => { check.quit(); open(find(id)); }));
     list.hidden = !points.length;
     list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
     back.hidden = !(hand && video.analysed);
@@ -184,12 +190,12 @@ export function handView(root, video, { refresh, go }) {
     }
     fill(panel,
       h('div', { class: 'row' },
-        h('button', { class: 'main big', onclick: ACTIONS.Enter }, live ? 'Le point est fini' : 'Le point commence', h('kbd', {}, 'Entrée')),
+        h('button', { class: 'main big', ...tap(ACTIONS.Enter) }, live ? 'Le point est fini' : 'Le point commence', h('kbd', {}, 'Entrée')),
         h('span', { class: 'muted small' }, live ? 'Une touche d’équipe, de joueur ou d’issue finit aussi le point, et le note en même temps. B n’arrête pas le point.' : 'Appuie au moment du service. Je garde 1 seconde avant, et 1 après la fin.')),
       h('div', { class: 'stack', style: { gap: '8px' } }, verdict(live ? { first_fault: missed } : point, names, { off: !live && !point, choose, fault, now: live ? null : score?.points[point?.id] })),
       h('div', { class: 'row tools' },
         live ? tool('Annuler ce début', 'Z', cancel) : tool('Annuler', 'Z', ACTIONS.z, !canUndo),
-        tool('Supprimer', '⌫', change('delete'), live || !point),
+        tool('Supprimer', '⌫', remove, live || !point),
         tool('Fin − 0,5 s', 'R', ACTIONS.r, live || !point), tool('Fin + 1 s', 'L', ACTIONS.l, live || !point)),
       h('p', { class: 'muted small' }, h('kbd', {}, 'Espace'), ' lecture, ', h('kbd', {}, '←'), ' ', h('kbd', {}, '→'), ' 5 s (avec Maj : 1 s), ', h('kbd', {}, '↑'), ' ', h('kbd', {}, '↓'),
         ' revoir un point. Pour en refaire un, reviens avant son service et recommence : il est remplacé.'));
@@ -200,6 +206,6 @@ export function handView(root, video, { refresh, go }) {
   load().then(() => { target = null; player.seek(reached()); draw(); });
   return {
     update: (_, finished) => { if (finished.includes('analyse')) push(load); },
-    destroy: () => { removeEventListener('keydown', keys); player.destroy(); },
+    destroy: () => { gone = true; removeEventListener('keydown', keys); player.destroy(); return push(() => {}).then(box.sent); },
   };
 }

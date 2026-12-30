@@ -14,6 +14,7 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
@@ -693,6 +694,29 @@ class Edit(BaseModel):
     onward: bool | None = None
     edge: str | None = Field(None, pattern="^(start|end)$")
     by: float | None = Field(None, ge=-30, le=30)
+
+
+class Quick(Edit):
+    action: Literal["set", "validate", "delete"]
+
+
+class Batch(BaseModel):
+    edits: list[Quick] = Field(min_length=1, max_length=500)
+
+
+@app.post("/api/videos/{video_id}/points/lot")
+def edit_many(video_id: int, body: Batch):
+    """Corrections déjà visibles à l'écran, dans l'ordre où elles ont été faites. Une seule refusée n'empêche pas les autres."""
+    refused = []
+    with db(alone=True) as c:
+        find(c, video_id)
+        for one in body.edits:
+            try:
+                pts.edit(c, video_id, one.action, one.model_dump(exclude_unset=True, exclude={"action"}))
+            except pts.BadEdit as error:  # vérifié avant d'écrire : il n'y a rien à défaire
+                refused.append(str(error))
+        keep_ahead(c, video_id)
+        return {**review(c, video_id), "refused": refused}
 
 
 @app.post("/api/videos/{video_id}/points/{action}")
