@@ -91,9 +91,10 @@ export function pointsView(root, video, { refresh, go }) {
       const change = { add: ['add', { at: a.span?.[0], end: a.span?.[1] }], nothing: ['nothing', { at: a.t }], drop: ['delete', { id: a.id }], first: ['first', { id: a.id }] }[what];
       if (change) { given = a; send(...change, false).then(() => { given = null; }); }
       // Une réponse à un doute confirme, même si c'est ce qui était déjà noté.
-      else soon(say)({ id: a.id, ...{ keep: { sure: true }, let: { outcome: LET }, team0: { winner: 0, sure: true }, team1: { winner: 1, sure: true } }[what] });
+      else soon(say)({ id: a.id, ...{ keep: { sure: true }, let: { outcome: LET }, team0: { winner: 0, sure: true }, team1: { winner: 1, sure: true }, game0: { ends: 0 }, game1: { ends: 1 } }[what] });
     },
     longer: () => tooShort(),
+    nth: (id) => points.indexOf(find(id)) + 1,
     choice: (a, choose) => find(a.id) && winning(find(a.id), video.players, { choose, now: score.points[a.id] }),
   });
   const accept = (data) => { ({ points, quality, score, can_undo: canUndo, ball, sensitivity, margins, learning, aside, winners, faults } = data); version += 1; points = box.over(points); canUndo ||= box.busy; check.set(score); slider.value = sensitivity; drawMargins(); drawLearning(); drawFollowing(); tracking.draw(ball, points.length, winners, faults); draw(); };
@@ -374,7 +375,7 @@ export function pointsView(root, video, { refresh, go }) {
         h('div', {}, h('button', { onclick: startNaming }, 'Vérifier les prénoms'))),
       ...(noted ? steps.reverse() : steps),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
-    rows(points.length ? lines(points, point, score, names, (id) => { check.quit(); open(find(id)); }) : [['vide', String(video.match_start), () => h('p', { class: 'muted', style: { padding: '16px' } }, video.match_start ? `Aucun point trouvé après le début du match (${clock(video.match_start)}). Si l’analyse s’arrête avant, relance-la dans l’onglet Analyse.` : 'Aucun point trouvé. Pousse la découpe vers « Garder plus », ou ajoute-les avec la touche A.')]]);
+    rows(points.length ? lines(points, point, score, names, (id) => { check.quit(); open(find(id)); }, check.about) : [['vide', String(video.match_start), () => h('p', { class: 'muted', style: { padding: '16px' } }, video.match_start ? `Aucun point trouvé après le début du match (${clock(video.match_start)}). Si l’analyse s’arrête avant, relance-la dans l’onglet Analyse.` : 'Aucun point trouvé. Pousse la découpe vers « Garder plus », ou ajoute-les avec la touche A.')]]);
     line.draw(points, point);
     fill(match, score && recap(score, point, points, names, { open: visitGame, set: (change) => send('set', { id: point.id, ...change }), place: (opens) => send('game', { id: point.id, opens }) }));
     fill(title, h('h2', {}, point ? `Point ${index + 1}` : 'Lecture libre'),

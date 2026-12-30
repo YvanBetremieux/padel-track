@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS points (
     named INTEGER NOT NULL DEFAULT 0,        -- quelqu'un a dit qui est qui à ce point : 1 pour les joueurs 1 et 2, 2 pour 3 et 4
     doubt INTEGER,                           -- pareil, mais pour demander ; NULL : pas encore regardé
     opens INTEGER,                           -- 1 : ce point commence un jeu, 0 : il continue celui d'avant, quand on l'a dit
+    ends INTEGER,                            -- le jeu finit avec ce point, gagné par cette équipe (0 ou 1), quand on l'a dit
     near_team INTEGER NOT NULL DEFAULT 1, near_swap INTEGER NOT NULL DEFAULT 0,
     far_swap INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0
 );
@@ -150,6 +151,7 @@ def setup() -> bool:
             ("points", "winner", "INTEGER"),
             ("points", "sure", "INTEGER NOT NULL DEFAULT 0"),
             ("points", "opens", "INTEGER"),
+            ("points", "ends", "INTEGER"),
             ("points", "named", "INTEGER NOT NULL DEFAULT 0"),
             ("points", "doubt", "INTEGER"),
         ]:

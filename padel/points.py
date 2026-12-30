@@ -16,7 +16,7 @@ OUTCOMES = {"gagnant": "Coup gagnant", "directe": "Faute directe", "provoquee": 
 LET = "a_remettre"  # point rejoué : balle d'un autre terrain, doute sur une balle. Il ne compte pour personne
 FIELDS = (
     "id", "start", "end", "status", "manual", "player", "outcome", "forced_by", "first_fault", "server", "score",
-    "winner", "sure", "opens", "near_team", "near_swap", "far_swap", "locked", "named", "doubt",
+    "winner", "sure", "opens", "ends", "near_team", "near_swap", "far_swap", "locked", "named", "doubt",
 )  # fmt: skip
 
 
@@ -43,7 +43,7 @@ def played(c: sqlite3.Connection, video_id: int, *statuses: str) -> list[dict]:
 
 def _save(c: sqlite3.Connection, video_id: int, point: dict) -> None:
     row = {"status": "propose", "manual": 0, "player": None, "outcome": None, "forced_by": None, "first_fault": 0,
-           "server": None, "score": None, "winner": None, "sure": 0, "opens": None, "near_team": 1, "near_swap": 0, "far_swap": 0, "locked": 0, "named": 0, "doubt": None, "id": None, **point}  # fmt: skip
+           "server": None, "score": None, "winner": None, "sure": 0, "opens": None, "ends": None, "near_team": 1, "near_swap": 0, "far_swap": 0, "locked": 0, "named": 0, "doubt": None, "id": None, **point}  # fmt: skip
     row["score"] = json.dumps(row["score"]) if row["score"] else None
     marks = ", ".join("?" * (len(FIELDS) + 1))
     c.execute(
@@ -284,7 +284,7 @@ def undo(c: sqlite3.Connection, video_id: int) -> int | None:
         raise BadEdit("Rien à annuler.")
     # Ces champs manquent aux états enregistrés avant leur ajout.
     before, restored = load(c, video_id), [
-        {"forced_by": None, "first_fault": 0, "server": None, "score": None, "winner": None, "sure": 0, "opens": None, "named": 0, "doubt": None, **p} for p in json.loads(last["points"])
+        {"forced_by": None, "first_fault": 0, "server": None, "score": None, "winner": None, "sure": 0, "opens": None, "ends": None, "named": 0, "doubt": None, **p} for p in json.loads(last["points"])
     ]
     c.execute("DELETE FROM points WHERE video_id = ?", [video_id])
     for point in restored:
@@ -336,7 +336,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
 
     if action == "set":
         was = point["start"], point["end"]
-        for key in ("player", "outcome", "forced_by", "first_fault", "server", "score", "winner", "sure", "start", "end"):
+        for key in ("player", "outcome", "forced_by", "first_fault", "server", "score", "winner", "sure", "ends", "start", "end"):
             if key in body:
                 point[key] = body[key]
         _agree(point, body)
@@ -374,7 +374,7 @@ def edit(c: sqlite3.Connection, video_id: int, action: str, body: dict) -> int |
             raise BadEdit("Place la lecture à l'intérieur du point pour le couper.")
         # L'issue est celle de la dernière balle : elle reste sur la seconde partie. Le service, sur la première.
         changed = [
-            {**point, "end": at, "player": None, "outcome": None, "forced_by": None, "winner": None, "sure": 0, "status": "propose", "manual": 1},
+            {**point, "end": at, "player": None, "outcome": None, "forced_by": None, "winner": None, "sure": 0, "ends": None, "status": "propose", "manual": 1},
             {**point, "id": None, "start": at, "first_fault": 0, "server": None, "score": None, "sure": 0, "status": "propose", "manual": 1},
         ]
     elif action == "merge":
@@ -452,7 +452,7 @@ def _agree(point: dict, body: dict) -> None:
 def _known(point: dict) -> None:
     if point["player"] not in (None, 1, 2, 3, 4) or point["outcome"] not in (None, LET, *OUTCOMES):
         raise BadEdit("Joueur ou issue inconnus.")
-    if point.get("winner") not in (None, 0, 1):
+    if point.get("winner") not in (None, 0, 1) or point.get("ends") not in (None, 0, 1):
         raise BadEdit("Équipe inconnue.")
     if point.get("server") not in (None, 1, 2, 3, 4):
         raise BadEdit("Serveur inconnu.")
@@ -486,7 +486,7 @@ def _cut(c: sqlite3.Connection, video_id: int, points: list[dict], body: dict) -
         "near_team": before[-1]["near_team"] if before else 1,
         **{key: body.get(key, known.get(key)) for key in ("player", "outcome", "winner")},
         "first_fault": body.get("first_fault", known.get("first_fault", 0)),
-        "server": known.get("server"), "score": known.get("score"), "opens": known.get("opens"),
+        "server": known.get("server"), "score": known.get("score"), "opens": known.get("opens"), "ends": known.get("ends"),
     }  # fmt: skip
     _agree(point, body)
     _known(point)
@@ -709,7 +709,7 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
         clips.append(score.Clip(p["id"], p["start"], p["end"], winner(p), p["server"], p["score"], read, fault,
                                 p["status"] == "valide" or bool(p["manual"]),
                                 told.get(p["id"], {}).get("chance", 0.5), _real([seen[k][0] for k in mine], bool(seen)), bool(p["sure"]), p["outcome"] == LET,
-                                None if p["opens"] is None else bool(p["opens"]), i > 0 and p["near_team"] != points[i - 1]["near_team"]))  # fmt: skip
+                                None if p["opens"] is None else bool(p["opens"]), i > 0 and p["near_team"] != points[i - 1]["near_team"], p["ends"]))  # fmt: skip
     limit = points[-1]["end"] if points else 0
     loose = [serve(k, min(points, key=lambda p: abs(p["start"] - seen[k][0].start))) for k in free if seen[k][0].start < limit]
     video = get_video(c, video_id)
@@ -718,6 +718,11 @@ def scoreboard(c: sqlite3.Connection, video_id: int) -> dict:
     for alert in board["alerts"]:
         if alert["kind"] == "oublie":
             alert["span"] = _forgotten(c, video, points, [seen[k][0] for k in free], alert["t"])
+    # Un jeu qui ne tombe pas juste : d'abord ce qui se voit dans la vidéo, sinon une seule question, qui l'a gagné.
+    odd = {i for i, game in enumerate(board["games"]) if game["odd"]}
+    seen_there = {a["game"] for a in board["alerts"] if a["again"] or a.get("span")}
+    board["alerts"] = [a for a in board["alerts"] if not (
+        a["kind"] == "jeu" and a["game"] in seen_there or a["kind"] == "oublie" and not a["span"] and a["game"] in odd)]
     by_id = {p["id"]: p for p in points}
     for game in board["games"]:
         game["start"] = by_id[game["clips"][0]]["start"] if game["clips"] else None

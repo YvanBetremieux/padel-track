@@ -13,12 +13,12 @@ from padel.app import STATIC
 from tests.test_app import analysed, client, clip  # noqa: F401 : fixtures
 
 LOT = "/api/videos/{}/points/lot"
-SHOWN = ("id", "status", "player", "outcome", "forced_by", "first_fault", "winner")
+SHOWN = ("id", "status", "player", "outcome", "forced_by", "first_fault", "winner", "ends")
 
 
 def quick(rng, ids):
     """Une correction comme les touches en envoient."""
-    values = {"player": [1, 2, 3, 4, None], "outcome": [*pts.OUTCOMES, "a_remettre", None], "winner": [0, 1, None], "first_fault": [True, False]}
+    values = {"player": [1, 2, 3, 4, None], "outcome": [*pts.OUTCOMES, "a_remettre", None], "winner": [0, 1, None], "first_fault": [True, False], "ends": [0, 1, None]}
     key = rng.choice(list(values))
     change = {key: rng.choice(values[key])}
     if key == "outcome" and rng.random() < 0.4:

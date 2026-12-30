@@ -106,7 +106,7 @@ def test_a_wrong_winner_is_doubted_never_changed():
     clips[-1].winner = 1  # la balle de jeu, alors qu'un autre jeu commence ensuite
     clips += [Clip(100 + k, 900 + 30 * k, 912 + 30 * k, 1, serves=[Serve(901 + 30 * k, 2, k % 2)]) for k in range(4)]
     board = read(clips)
-    assert "issue" in [a["kind"] for a in board["alerts"]] and clips[-5].winner == 1
+    assert ("jeu", clips[-5].id) in [(a["kind"], a["id"]) for a in board["alerts"]] and clips[-5].winner == 1
 
 
 def test_a_server_out_of_turn_questions_the_game_before():
@@ -118,7 +118,7 @@ def test_a_server_out_of_turn_questions_the_game_before():
     board, last = read(clips), clips[31]
     assert board["sets"] == [[6, 2]] and not board["alerts"]
     last.winner = 1
-    assert ("issue", 31, False) in [(a["kind"], a["id"], a["settled"]) for a in read(clips)["alerts"]]
+    assert ("jeu", 31, False) in [(a["kind"], a["id"], a["settled"]) for a in read(clips)["alerts"]]
     last.sure = True  # confirmé : on n'en reparle plus, et rien ne le contredit
     board = read(clips)
     assert "issue" not in [a["kind"] for a in board["alerts"]] and board["points"][31]["winner"] == 1
@@ -249,3 +249,29 @@ def test_extracts_nobody_checked_count_too():
         clip.winner = "AB".index(game)
     extra.checked = True  # quelqu'un dit que c'en est un : on ne le met plus en doute
     assert ("faux", 99) not in [(a["kind"], a["id"]) for a in read([*clips[:9], extra, *clips[9:]])["alerts"]]
+
+
+@pytest.mark.parametrize("golden", [False, True])
+def test_noted_points_are_counted_and_the_odd_game_is_asked_once(golden):
+    """À 40 partout, un point chacun, puis l'autre équipe sert : ce jeu ne tombe pas juste, mais ce qui est noté compte."""
+    clips = match(["ABABABAB", "BBBAB", "AAAA", "BBBB"])
+    board = read(clips, golden=golden)
+    odd = board["games"][0]["odd"]
+    assert odd == ({"at": 6, "winner": 0, "golden": True} if golden else {"at": 7, "call": ["40", "40"]})
+    assert [(a["kind"], a["id"], a["settled"]) for a in board["alerts"]] == [("jeu", 7, False)]
+    # Seul un point joué après la fin du jeu reste douteux ; le doute ne gagne pas les jeux suivants.
+    assert [i for i, p in board["points"].items() if not p["sure"]] == ([7] if golden else [])
+    assert calls(board, range(6, 13)) == ["40-40", "40-40" if golden else "Av.-40", "0-0", "0-15", "0-30", "0-40", "15-40"]
+    assert not board["points"][8]["sure_games"]
+    for team in (0, 1):
+        said = read([replace(c, ends=team if c.id == 7 else None) for c in clips], golden=golden)  # « qui a gagné ce jeu ? »
+        assert said["games"][0]["winner"] == team and said["points"][8]["games"] == [1 - team, team] and said["points"][8]["sure_games"]
+        assert said["games"][0]["said"] and all(p["sure"] for p in said["points"].values()) and all(a["settled"] for a in said["alerts"])
+
+
+def test_the_winner_of_a_set_can_be_told():
+    clips = match(["AAAA", "BBBB"] * 4 + ["AAAA", "ABABAB", "BBBB"])  # à 5-4, un jeu qui ne tombe pas juste
+    end = sum(len(g) for g in ["AAAA", "BBBB"] * 4 + ["AAAA", "ABABAB"]) - 1
+    clips[end].ends = 0
+    board = read(clips)
+    assert board["sets"] == [[6, 4]] and board["points"][end + 1]["games"] == [0, 0]

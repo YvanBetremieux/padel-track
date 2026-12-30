@@ -688,6 +688,7 @@ class Edit(BaseModel):
     first_fault: bool | None = None
     sure: bool | None = None
     opens: bool | None = None
+    ends: int | None = None
     server: int | None = None
     score: Score | None = None
     team: int | None = Field(None, ge=1, le=2)

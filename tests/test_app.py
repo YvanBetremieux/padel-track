@@ -922,6 +922,20 @@ def test_an_extract_with_only_the_missed_first_ball_joins_its_point(client, clip
     assert client.post(f"{url}/points/first", json={"id": before[-1]["id"]}).status_code == 400  # rien ne suit
 
 
+def test_who_won_a_game_can_be_told_and_forgotten(client, clip):
+    video_id = analysed(client, clip)
+    url = f"/api/videos/{video_id}"
+    ids = [p["id"] for p in client.get(f"{url}/points").json()["points"]]
+    said = client.post(f"{url}/points/set", json={"id": ids[0], "ends": 1}).json()
+    game = said["score"]["games"][0]
+    assert (game["clips"], game["winner"], game["said"]) == ([ids[0]], 1, True) and said["score"]["points"][ids[1] if ids[1] in said["score"]["points"] else str(ids[1])]["games"] == [0, 1]
+    assert client.post(f"{url}/points/set", json={"id": ids[0], "ends": 2}).status_code == 400
+    first, second = client.post(f"{url}/points/split", json={"id": ids[0], "at": sum(said["points"][0][k] for k in ("start", "end")) / 2}).json()["points"][:2]
+    assert (first["ends"], second["ends"]) == (None, 1)  # c'est la fin de l'extrait qui finit le jeu
+    assert client.post(f"{url}/points/merge", json={"id": first["id"]}).json()["points"][0]["ends"] == 1
+    assert client.post(f"{url}/points/set", json={"id": first["id"], "ends": None}).json()["points"][0]["ends"] is None
+
+
 def test_server_and_score_are_proposed_and_can_be_corrected(client, clip):
     video_id = analysed(client, clip)
     url = f"/api/videos/{video_id}"
