@@ -16,10 +16,10 @@ export function board(now, names) {
     h('b', { class: side === i ? 'call on' : 'call' }, now.sure ? now.call[i] : '?'))));
 }
 
-/** Dans la liste : le score avant ce point. */
+/** Dans la liste : le score avant ce point, avec « ? » quand on n'en est pas sûr. */
 function called(score, p) {
   const now = score?.points[p.id];
-  return h('span', { class: 'muted small' }, now?.call && now.sure ? now.call.join('-') : '');
+  return h('span', { class: 'muted small', title: now?.call && !now.sure && 'Le plus probable. Dans ce jeu, un point manque, est en trop, est mal noté ou n’a pas encore de gagnant.' }, now?.call ? `${now.call.join('-')}${now.sure ? '' : ' ?'}` : '');
 }
 
 /** Dans la liste : un titre au début de chaque jeu. */
@@ -33,7 +33,7 @@ function gameTitle(score, points, i, names) {
 /** Les lignes de la liste, avec ce qu'on lit dans chacune : une ligne qui n'a pas changé n'est pas refaite. `open(id)` montre un point. */
 export const lines = (points, point, score, names, open) => points.flatMap((p, i) => {
   const now = score?.points[p.id], title = gameTitle(score, points, i, names), valid = p.status === 'valide', here = p === point;
-  const text = [i, p.start, p.end, p.player, p.outcome, p.forced_by, p.first_fault, p.winner, valid, here, now?.sure && now.call, ...names].join('|');
+  const text = [i, p.start, p.end, p.player, p.outcome, p.forced_by, p.first_fault, p.winner, valid, here, now?.call, now?.sure, ...names].join('|');
   return [title && [`jeu ${p.id}`, title.textContent, () => title], [p.id, text, () => h('button', { 'aria-current': here && 'true', onclick: () => open(p.id) },
     h('span', { class: 'muted' }, i + 1), h('span', {}, clock(p.start)), tag(p, names), called(score, p),
     h('i', { class: `dot ${valid ? 'ok' : ''}`, title: valid ? 'Validé' : 'À vérifier' }))]].filter(Boolean);
