@@ -223,6 +223,21 @@ export function matchStart(player, { key, hint, at = () => player.time, checked 
   return { el: row, here, save };
 }
 
+/** Vitesse des joueurs, frappes et balle suivie entre deux instants, sur un dessin de 1000 par 100. */
+function traces(from, to, rhythm) {
+  const { start = 0, step = 1, pace = [], hits = [], ball = [] } = rhythm ?? {}, x = (t) => ((1000 * (t - from)) / (to - from)).toFixed(1);
+  const first = Math.max(0, Math.floor((from - start) / step)), last = Math.min(pace.length - 1, Math.ceil((to - start) / step));
+  const lump = Math.max(1, Math.ceil((last - first) / 800)); // de loin, un trait par paquet suffit
+  let curve = '';
+  for (let i = first; i <= last; i += lump) curve += `L${x(start + i * step)} ${(100 - 32 * Math.min(lump > 1 ? Math.max(...pace.slice(i, i + lump)) : pace[i], 3)).toFixed(1)}`;
+  const seen = ball.filter(([a, b]) => b > from && a < to).map(([a, b]) => [Math.max(a, from), Math.min(b, to)]);
+  return [
+    curve && h('path', { class: 'pace', d: `M${x(start + first * step)} 100${curve}L${x(start + last * step)} 100Z` }),
+    to - from < 900 && h('path', { class: 'hits', 'vector-effect': 'non-scaling-stroke', d: hits.filter((t) => t >= from && t <= to).map((t) => `M${x(t)} 0V26`).join('') }),
+    h('path', { class: 'ball', d: seen.map(([a, b]) => `M${x(a)} 90H${x(b)}V100H${x(a)}Z`).join('') }),
+  ];
+}
+
 /** Barre du point ouvert : elle ne couvre que lui, sur toute la largeur. On y glisse pour se placer. */
 export function clipBar(player) {
   const shape = h('svg', { viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' }), cursor = h('b');
@@ -272,33 +287,138 @@ export function clipBar(player) {
     if (!clip) return;
     el.setAttribute('aria-valuemin', clip.start);
     el.setAttribute('aria-valuemax', clip.end);
-    const x = (t) => ((1000 * (t - clip.start)) / (clip.end - clip.start)).toFixed(1);
-    const { start = 0, step = 1, pace = [], hits = [], ball = [] } = rhythm ?? {};
-    const inside = ball.filter(([a, b]) => b > clip.start && a < clip.end).map(([a, b]) => [Math.max(a, clip.start), Math.min(b, clip.end)]);
-    const first = Math.max(0, Math.floor((clip.start - start) / step)), last = Math.min(pace.length - 1, Math.ceil((clip.end - start) / step));
-    let curve = '';
-    for (let i = first; i <= last; i++) curve += `L${x(start + i * step)} ${(100 - 32 * Math.min(pace[i], 3)).toFixed(1)}`;
-    fill(shape,
-      curve && h('path', { class: 'pace', d: `M${x(start + first * step)} 100${curve}L${x(start + last * step)} 100Z` }),
-      h('path', { class: 'hits', 'vector-effect': 'non-scaling-stroke', d: hits.filter((t) => t >= clip.start && t <= clip.end).map((t) => `M${x(t)} 0V26`).join('') }),
-      h('path', { class: 'ball', d: inside.map(([a, b]) => `M${x(a)} 90H${x(b)}V100H${x(a)}Z`).join('') }));
+    fill(shape, traces(clip.start, clip.end, rhythm));
   }
   return { el, show };
 }
 
-/** Tout le match en une barre : ses points, et la position de lecture. `pick` reçoit l'instant cliqué. */
-export function matchLine(player, pick) {
-  const { video } = player, part = (t) => `${(100 * t) / video.info.duration}%`, cursor = h('b');
-  const el = h('div', { class: 'timeline', role: 'group', 'aria-label': 'Points du match', onclick: (e) => {
-    const box = el.getBoundingClientRect();
-    pick(((e.clientX - box.left) / box.width) * video.info.duration);
-  } });
+const CLOSE = 10, NEAR = 120; // secondes montrées : au plus près, et au départ
+
+/**
+ * Tout le match, comme dans un logiciel de montage : en bas le match entier, au-dessus la partie qu'on regarde, qu'on élargit ou resserre.
+ * `pick` reçoit l'instant cliqué, `free` prévient qu'on glisse hors du point ouvert, `edge` reçoit le nouveau bord du point tiré à la souris.
+ */
+export function matchLine(player, { pick, free, edge }) {
+  const { video } = player, { duration } = video.info, part = (t) => `${(100 * t) / duration}%`;
+  let span = Math.min(duration, +(localStorage.getItem('zoom') ?? NEAR)), from = 0, points = [], current = null, rhythm = null, editable = false;
+  let known = '', curve = '', hold = null, kept = null, wanted = null, last = 0, width = 0;
+  const shape = h('svg', { viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' }), blocks = h('div'), cursor = h('b'), mark = h('b'), frame = h('u');
+  const film = h('div', { class: 'film', role: 'group', 'aria-label': 'Le match de près',
+    title: 'Clique ou glisse pour te placer. Tire sur un bord du point ouvert pour le rallonger ou le raccourcir. Pince à deux doigts pour zoomer, glisse à deux doigts pour avancer.' }, shape, blocks, cursor);
+  const whole = h('div', { class: 'timeline', role: 'group', 'aria-label': 'Points du match', title: 'Le match entier. Clique pour y aller, fais glisser le cadre pour regarder ailleurs.' });
+  const wider = h('button', { title: 'Voir plus large', 'aria-label': 'Voir plus large', onclick: () => zoom(2) }, '−'), closer = h('button', { title: 'Zoomer', 'aria-label': 'Zoomer', onclick: () => zoom(0.5) }, '+');
+  const el = h('div', { class: 'line' }, film, h('div', { class: 'row' }, whole, h('span', { class: 'muted small' }, 'Zoom'), wider, closer));
+
+  const limit = (t, low, high) => Math.min(Math.max(low, t), high), inView = (t) => t >= from && t <= from + span;
+  const at = (e, box = film.getBoundingClientRect()) => limit(from + ((e.clientX - box.left) / box.width) * span, 0, duration - 0.05);
+  const along = (e, box = whole.getBoundingClientRect()) => limit(((e.clientX - box.left) / box.width) * duration, 0, duration - 0.05);
+  const look = (t) => { from = t; render(); };
+  /** Resserre ou élargit, sans bouger ce qui est sous le curseur. */
+  function zoom(factor, around = inView(player.time) ? player.time : from + span / 2) {
+    const next = limit(span * factor, Math.min(CLOSE, duration), duration);
+    from = around - ((around - from) * next) / span;
+    span = next;
+    localStorage.setItem('zoom', span);
+    render();
+  }
+  /** Amène ce passage à l'écran, s'il n'y est pas déjà en entier. */
+  function reveal(start, end = start) {
+    if (inView(start) && inView(end)) return;
+    look(end - start > 0.9 * span ? start - 0.05 * span : (start + end - span) / 2);
+  }
+
+  function render() {
+    from = limit(from, 0, duration - span);
+    const x = (t) => `${(100 * (t - from)) / span}%`, wide = width || 900, to = from + span;
+    const step = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].find((s) => (s / span) * wide > 64) ?? 7200;
+    const ticks = Array.from({ length: Math.max(0, Math.floor(to / step) - Math.ceil(from / step) + 1) }, (_, i) => (Math.ceil(from / step) + i) * step);
+    const place = (p) => ({ left: x(p.start), width: `${(100 * (p.end - p.start)) / span}%` }), open = current && { ...current, ...(hold?.now ?? kept) };
+    fill(blocks, ticks.map((t) => h('span', { style: { left: x(t) } }, clock(t))),
+      video.match_start > from && h('i', { class: 'before', style: { left: 0, width: x(Math.min(video.match_start, to)) } }),
+      points.map((p, i) => {
+        const shown = p === current ? open : p;
+        return shown.end > from && shown.start < to && h('i', { class: `${p.status === 'valide' ? 'ok' : ''} ${p === current ? 'on' : ''}`, title: `Point ${i + 1}, de ${clock(p.start)} à ${clock(p.end)}`, style: place(shown) },
+          ((shown.end - shown.start) / span) * wide > 24 && i + 1);
+      }),
+      editable && open && ['start', 'end'].map((side) => inView(open[side]) && h('u', { 'data-side': side, title: side === 'start' ? 'Tire pour changer le début' : 'Tire pour changer la fin', style: { left: x(open[side]) } })));
+    Object.assign(frame.style, { left: part(from), width: part(span) });
+    wider.disabled = span >= duration;
+    closer.disabled = span <= CLOSE;
+    const now = `${from} ${span}`;
+    if (now !== curve) { curve = now; fill(shape, traces(from, to, rhythm)); }
+    cursor.style.left = x(wanted ?? player.time);
+  }
+
+  const drag = (box, { start, move, end }) => {
+    const done = (e) => { if (!hold || hold.box !== box) return; const was = hold; hold = null; end(e, was); };
+    box.addEventListener('pointerdown', (e) => { if (e.button) return; box.setPointerCapture(e.pointerId); hold = { box, x: e.clientX, side: e.target.dataset?.side, resume: !player.media.paused, from }; });
+    box.addEventListener('pointermove', (e) => {
+      if (!hold || hold.box !== box || (!hold.moved && Math.abs(e.clientX - hold.x) < 4)) return;
+      if (!hold.moved) { hold.moved = true; start(hold); }
+      move(e, hold);
+    });
+    box.addEventListener('pointerup', done);
+    box.addEventListener('pointercancel', (e) => { const { side, moved } = hold ?? {}; if (moved && !side) return done(e); hold = null; render(); });
+  };
+  drag(film, {
+    start: ({ side }) => { player.media.pause(); if (!side) free?.(); },
+    move: (e, h_) => {
+      const t = at(e), i = points.indexOf(current), { side } = h_;
+      wanted = t;
+      if (!side) return;
+      // Un point ne mord pas sur ses voisins, et ne disparaît pas.
+      wanted = side === 'start' ? limit(t, Math.min(current.start, Math.max(video.match_start, points[i - 1]?.end ?? 0)), current.end - 1) : limit(t, current.start + 1, Math.max(current.end, points[i + 1]?.start ?? duration));
+      h_.now = { [side]: wanted };
+      render();
+    },
+    end: (e, { moved, side, now, resume }) => {
+      if (!moved) return side ? undefined : pick(at(e));
+      if (side) { kept = now; return Promise.resolve(edge(side, +now[side].toFixed(2))).finally(() => { kept = null; render(); }); } // tiré : il y reste, le temps d'être enregistré
+      if (resume) player.play();
+    },
+  });
+  drag(whole, {
+    start: () => {},
+    move: (e, { from: was, x }) => look(was + ((e.clientX - x) / whole.clientWidth) * duration),
+    end: (e, { moved }) => { if (moved) return; const t = along(e); reveal(t); pick(t); },
+  });
+  film.addEventListener('wheel', (e) => {
+    const pinch = e.ctrlKey || e.metaKey, sideways = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    if (!pinch && !sideways) return; // la page défile comme d'habitude
+    e.preventDefault();
+    if (pinch) zoom(Math.exp(limit(e.deltaY, -40, 40) * 0.012), at(e)); else look(from + ((e.deltaX || e.deltaY) * span) / film.clientWidth);
+  }, { passive: false });
+  let pinched = 0; // Safari a ses propres gestes
+  film.addEventListener('gesturestart', (e) => { e.preventDefault(); pinched = span; });
+  film.addEventListener('gesturechange', (e) => { e.preventDefault(); zoom(pinched / e.scale / span, at(e)); });
+  new ResizeObserver(() => { width = film.clientWidth; render(); }).observe(film);
+
   const previous = player.onTime;
-  player.onTime = (t) => { previous(t); cursor.style.left = part(t); };
-  const draw = (points, current) => fill(el, cursor,
-    h('i', { class: 'before', title: 'Avant le début du match', style: { left: 0, width: part(video.match_start) } }),
-    points.map((p) => h('i', { class: `${p.status === 'valide' ? 'ok' : ''} ${p === current ? 'on' : ''}`, style: { left: part(p.start), width: part(p.end - p.start) } })));
-  return { el, draw };
+  player.onTime = (t) => {
+    previous(t);
+    // Une image à la fois, comme dans la barre du point.
+    if (wanted !== null && !player.media.seeking) { player.seek(wanted); if (!hold) wanted = null; }
+    const now = wanted ?? t;
+    if (!hold && inView(last) && !inView(now)) look(now > last && now - last < 2 ? now - 0.05 * span : now - span / 2); // la lecture sort de l'écran : on la suit
+    last = now;
+    mark.style.left = part(now);
+    cursor.style.left = `${(100 * (now - from)) / span}%`;
+  };
+
+  /** `edit` : les bords du point ouvert peuvent être tirés. */
+  function draw(all, point, { pace = null, edit = false } = {}) {
+    points = all;
+    current = point ?? null;
+    editable = edit && !!edge;
+    if (pace !== rhythm) { rhythm = pace; curve = ''; }
+    const now = point ? `${point.id} ${point.start} ${point.end}` : '';
+    if (point && now !== known) reveal(point.start, point.end);
+    known = now;
+    fill(whole, mark, frame, h('i', { class: 'before', title: 'Avant le début du match', style: { left: 0, width: part(video.match_start) } }),
+      points.map((p) => h('i', { class: `${p.status === 'valide' ? 'ok' : ''} ${p === current ? 'on' : ''}`, style: { left: part(p.start), width: part(p.end - p.start) } })));
+    render();
+  }
+  return { el, draw, reveal };
 }
 
 /** Le son : un bouton pour le couper, un curseur pour le baisser. `key` : la touche V est active dans cette vue. */

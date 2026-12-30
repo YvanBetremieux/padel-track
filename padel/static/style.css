@@ -71,7 +71,7 @@ kbd { font: 600 12px/1 system-ui; color: var(--muted); border: 1px solid var(--l
 
 /* Lecteur */
 .player { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
-.player video { display: block; width: 100%; max-height: calc(100vh - 390px); object-fit: contain; }
+.player video { display: block; width: 100%; max-height: calc(100vh - 440px); object-fit: contain; }
 .player canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .radar { display: block; width: 100%; max-width: 170px; margin: 0 auto; }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 0; }
@@ -81,12 +81,12 @@ kbd { font: 600 12px/1 system-ui; color: var(--muted); border: 1px solid var(--l
 .sound svg { width: 20px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; } .sound .horn { fill: currentColor; stroke: none; }
 .sound.off { color: var(--muted); } .sound.off button { color: inherit; }
 .start { padding: 4px 0; }
-.timeline + .start { padding: 8px 0 0; }
+.line + .start { padding: 8px 0 0; }
 
 /* Points */
 .clip { position: relative; height: 54px; margin-top: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; cursor: ew-resize; touch-action: none; user-select: none; }
 .clip svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.clip .pace { fill: #4b6a92; } .clip .hits { stroke: var(--text); stroke-width: 1.5; fill: none; } .clip .ball { fill: #5be37a; }
+.clip .pace, .film .pace { fill: #4b6a92; } .clip .hits, .film .hits { stroke: var(--text); stroke-width: 1.5; fill: none; } .clip .ball, .film .ball { fill: #5be37a; }
 .clip b { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1.5px; background: var(--ball); pointer-events: none; }
 .edges { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 8px 0 0; }
 [hidden] { display: none !important; }
@@ -95,7 +95,7 @@ kbd { font: 600 12px/1 system-ui; color: var(--muted); border: 1px solid var(--l
 .hand .title { margin-bottom: 10px; min-height: 28px; }
 .hand .player { outline: 3px solid transparent; } .hand .player.live { outline-color: var(--ball); }
 .hand .controls label { gap: 6px; }
-.hand .timeline { margin-bottom: 14px; }
+.hand .line { margin-bottom: 14px; }
 .hand .person { gap: 0; }
 button.big { font-size: 17px; padding: 11px 20px; min-width: 268px; justify-content: space-between; }
 .list { max-height: max(260px, calc(100vh - 440px)); overflow: auto; padding: 0; }
@@ -105,7 +105,18 @@ button.big { font-size: 17px; padding: 11px 20px; min-width: 268px; justify-cont
 .list .tag .small { white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
 .dot { width: 9px; height: 9px; border-radius: 50%; align-self: center; border: 1.5px solid var(--muted); }
 .dot.ok { background: var(--ball); border-color: var(--ball); }
-.timeline { position: relative; height: 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; overflow: hidden; }
+.film { position: relative; height: 66px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; overflow: hidden; touch-action: pan-y; user-select: none; }
+.film svg { position: absolute; left: 0; top: 18px; width: 100%; height: calc(100% - 18px); } .film .hits { opacity: .55; stroke-width: 1; }
+.film div { position: absolute; inset: 0; }
+.film span { position: absolute; top: 0; padding-left: 4px; line-height: 17px; font-size: 11px; color: var(--muted); border-left: 1px solid var(--line); white-space: nowrap; pointer-events: none; }
+.film i { position: absolute; top: 18px; bottom: 0; min-width: 2px; padding: 1px 0 0 5px; font-size: 12px; font-weight: 600; font-style: normal; line-height: 15px; overflow: hidden; border-radius: 4px; background: #7ea6db33; box-shadow: inset 0 0 0 1px #7ea6db99; }
+.film i.ok { background: color-mix(in srgb, var(--ball) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ball) 65%, transparent); } .film i.on { box-shadow: inset 0 0 0 2px #fff; }
+.film i.before { min-width: 0; padding: 0; border-radius: 0; box-shadow: none; pointer-events: none; background: repeating-linear-gradient(135deg, #2b343f 0 5px, transparent 5px 10px); }
+.film u { position: absolute; top: 18px; bottom: 0; width: 14px; margin-left: -7px; cursor: ew-resize; touch-action: none; } .film u::before { content: ""; position: absolute; left: 4px; top: 10px; bottom: 10px; width: 6px; border-radius: 3px; background: #fff; box-shadow: 0 0 0 1px #0008; }
+.film b { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--bad); pointer-events: none; }
+.line .row { flex-wrap: nowrap; gap: 8px; margin-top: 6px; } .line .timeline { flex: 1; } .line button { flex: none; width: 30px; padding: 2px 0; text-align: center; justify-content: center; }
+.timeline u { position: absolute; top: 0; bottom: 0; min-width: 8px; border: 1.5px solid var(--text); border-radius: 4px; background: #ffffff1f; z-index: 1; cursor: grab; }
+.timeline { position: relative; touch-action: none; height: 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; overflow: hidden; }
 .timeline i { position: absolute; top: 4px; bottom: 4px; min-width: 2px; border-radius: 2px; background: #4b6a92; }
 .timeline i.ok { background: var(--ball); } .timeline i.on { top: 0; bottom: 0; outline: 2px solid #fff; z-index: 1; }
 .timeline i.before { top: 0; bottom: 0; min-width: 0; border-radius: 0; pointer-events: none; background: repeating-linear-gradient(135deg, #2b343f 0 5px, transparent 5px 10px); }

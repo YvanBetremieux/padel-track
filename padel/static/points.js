@@ -201,6 +201,7 @@ export function pointsView(root, video, { refresh, go }) {
   };
 
   function open(point, play = true) {
+    placing = null;
     if (naming && point?.id !== naming.id) naming = null;
     current = point?.id ?? null;
     if (point) player.show(point.start, point.end, true); else player.show();
@@ -208,6 +209,33 @@ export function pointsView(root, video, { refresh, go }) {
     draw();
     list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
   }
+
+  /** A : un point commence ici. Si cet instant est déjà dans un point, on demande ce qui était voulu. */
+  let placing = null;
+  const holding = (t) => points.find((p) => t >= p.start && t < p.end);
+  const add = () => {
+    const t = +player.time.toFixed(2), p = holding(t);
+    if (!p) return send('add', { at: t }).then(() => { const made = find(current); if (made) toast(`Point ajouté de ${clock(made.start)} à ${clock(made.end)}. Tire sur son bord, dans la barre du match, pour le rallonger.`); });
+    placing = { id: p.id, at: t };
+    draw();
+  };
+  const begins = () => { const { id, at } = placing; placing = null; send('split', { id, at }); };
+  /** Va juste après ce point, en lecture libre : de quoi trouver le début du point oublié. */
+  const beyond = () => {
+    const p = find(placing.id), next = points[points.indexOf(p) + 1], room = (next?.start ?? video.info.duration) - p.end;
+    if (room < 1) return toast('Le point suivant commence tout de suite après : il n’y a pas de place entre les deux.', true);
+    check.quit();
+    open(null, false);
+    player.seek(p.end + 0.05);
+    line.reveal(p.end, Math.min(next?.start ?? p.end, p.end + 60));
+    player.play();
+  };
+  const placeCard = () => { const p = find(placing.id), n = points.indexOf(p) + 1; return p && h('div', { class: 'asking stack', style: { gap: '8px' } },
+    h('b', {}, `${clock(placing.at)} est déjà dans le point ${n}, qui va de ${clock(p.start)} à ${clock(p.end)}.`),
+    h('div', { class: 'choices two' },
+      h('button', { disabled: !(placing.at > p.start + 0.5 && placing.at < p.end - 0.5), title: 'Le point est coupé en deux à cet instant', ...tap(begins) }, h('span', {}, `Un autre point commence à ${clock(placing.at)}`), h('kbd', {}, 'C')),
+      h('button', tap(beyond), h('span', {}, `Le point oublié est après, aller à ${clock(p.end)}`), h('kbd', {}, 'A'))),
+    h('div', { class: 'row small' }, h('span', { class: 'muted grow' }, 'Pour viser juste, glisse dans la barre du match sous la vidéo : + et − la resserrent et l’élargissent.'), h('button', { onclick: ACTIONS.Escape }, 'Fermer'))); };
 
   const send = (...args) => later(() => request(...args));
   async function request(action, body = {}, follow = true, side = body.edge) {
@@ -298,11 +326,12 @@ export function pointsView(root, video, { refresh, go }) {
     ArrowDown: () => move(1),
     i: () => current && (edges.hidden ? longer('start') : send('set', { id: current, start: +player.time.toFixed(2) })),
     o: () => current && send('set', { id: current, end: +player.time.toFixed(2) }),
-    c: () => current && send('split', { id: current, at: +player.time.toFixed(2) }),
+    c: () => (placing ? begins() : current && send('split', { id: current, at: +player.time.toFixed(2) })),
     l: () => (edges.hidden ? longer('end') : stretch('end', 1)),
     r: () => stretch('end', -0.5),
     f: on('merge'),
-    a: () => send('add', { at: +player.time.toFixed(2) }),
+    a: () => (placing ? beyond() : add()),
+    Escape: () => { if (placing) { placing = null; draw(); } },
     m: () => begin.here(),
     Backspace: remove,
     Delete: remove,
@@ -325,13 +354,16 @@ export function pointsView(root, video, { refresh, go }) {
   };
   addEventListener('keydown', keys);
 
-  const line = matchLine(player, (t) => {
-    const near = points.find((p) => t >= p.start && t <= p.end);
-    check.quit();
-    if (near) return open(near);
-    open(null);
-    player.seek(t);
-    player.play();
+  const line = matchLine(player, {
+    pick: (t) => {
+      const near = points.find((p) => t >= p.start && t <= p.end);
+      check.quit();
+      if (near) return open(near);
+      open(null, false);
+      player.seek(t);
+    },
+    free: () => { check.quit(); open(null, false); },
+    edge: (side, t) => current && send('set', { id: current, [side]: t }),
   });
   root.append(h('div', { class: 'review' },
     h('div', { class: 'stack' }, summary, list, following),
@@ -377,10 +409,10 @@ export function pointsView(root, video, { refresh, go }) {
       ...(noted ? steps.reverse() : steps),
       quality && h('p', { class: 'muted small' }, `Découpe automatique, mesurée jusqu’à ${clock(quality.jusqua)} : ${quality.trouves} sur ${quality.vrais} trouvés, ${quality.manques} manqué${quality.manques > 1 ? 's' : ''}, ${quality.en_trop} en trop.`));
     rows(points.length ? lines(points, point, score, names, (id) => { check.quit(); open(find(id)); }, check.about) : [['vide', String(video.match_start), () => h('p', { class: 'muted', style: { padding: '16px' } }, video.match_start ? `Aucun point trouvé après le début du match (${clock(video.match_start)}). Si l’analyse s’arrête avant, relance-la dans l’onglet Analyse.` : 'Aucun point trouvé. Pousse la découpe vers « Garder plus », ou ajoute-les avec la touche A.')]]);
-    line.draw(points, point);
+    line.draw(points, point, { pace: rhythm, edit: !(check.on || naming || (asking && point)) });
     fill(match, score && recap(score, point, points, names, { open: visitGame, set: (change) => send('set', { id: point.id, ...change }), place: (opens) => send('game', { id: point.id, opens }), side: shownBy }));
     fill(title, h('h2', {}, point ? `Point ${index + 1}` : 'Lecture libre'),
-      h('span', { class: 'muted' }, point ? `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s` : 'Appuie sur A pour ajouter un point ici.'));
+      h('span', { class: 'muted' }, point ? `${clock(point.start, true)} à ${clock(point.end, true)}, ${number(point.end - point.start, 1)} s` : 'Place-toi au début d’un point oublié, dans la barre du match, puis appuie sur A.'));
     title.style.marginBottom = '10px';
     clip.show(point, rhythm);
     const answering = check.on || naming || (asking && point);
@@ -390,10 +422,11 @@ export function pointsView(root, video, { refresh, go }) {
     const none = !point;
     panel.style.marginTop = '10px';
     if (answering) {
-      fill(panel, check.on ? check.card() : naming ? nameCard() : question(point));
+      fill(panel, placing && placeCard(), check.on ? check.card() : naming ? nameCard() : question(point));
       return panel.scrollIntoView({ block: 'nearest' });
     }
     fill(panel, 
+      placing && placeCard(),
       h('div', { class: 'stack', style: { gap: '8px' } },
         verdict(point, names, { choose, fault, now: score?.points[point?.id] }),
         h('div', { class: 'row' },

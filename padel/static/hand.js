@@ -15,7 +15,7 @@ export function handView(root, video, { refresh, go }) {
   let points = [], score = null, canUndo = false, begun = null, target = null, missed = false, gone = false; // missed : première balle ratée, dans le point en cours
 
   const match = h('div'), title = h('div', { class: 'row title' }), panel = h('div', { class: 'stack' }), summary = h('div', { class: 'panel stack' }), list = h('div', { class: 'panel list' }), rows = listing(list);
-  const line = matchLine(player, (t) => { player.seek(t); });
+  const line = matchLine(player, { pick: (t) => player.seek(t) });
   const label = h('span', { class: 'muted' }), button = h('button', { 'aria-label': 'Lecture ou pause', onclick: () => player.toggle() }, '▶'), since = h('span', { class: 'muted' });
   const people = h('div', { class: 'panel stack' }, h('h3', {}, 'Joueurs'),
     nameFields(video, () => draw()).map((input, i) => h('div', { class: 'person', style: { '--c': COLORS[i + 1] } }, input)),

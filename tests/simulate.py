@@ -9,6 +9,7 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from fractions import Fraction
+from multiprocessing import get_context
 from pathlib import Path
 
 import av
@@ -300,7 +301,7 @@ def write(path: Path, match: Match, cam: Camera | None = None, sound: bool = Tru
     path.parent.mkdir(parents=True, exist_ok=True)
     ticks = Fraction(1, 90_000)
     jitter = np.random.default_rng(3).uniform(-0.3, 0.3, len(match.t)) / match.fps
-    with av.open(str(path), "w") as out, ProcessPoolExecutor() as pool:
+    with av.open(str(path), "w") as out, ProcessPoolExecutor(mp_context=get_context("spawn")) as pool:  # « fork » se bloque parfois quand av a ses propres fils
         video = out.add_stream("libx264", rate=match.fps, options={"preset": "veryfast", "crf": "20"})
         context = video.codec_context
         context.width, context.height, context.pix_fmt, context.time_base = cam.width, cam.height, "yuv420p", ticks
